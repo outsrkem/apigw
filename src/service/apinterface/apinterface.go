@@ -1,3 +1,4 @@
+// src/service/apinterface/apinterface.go
 package apinterface
 
 import (
@@ -9,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -48,10 +50,96 @@ const (
 	PublishOffline    = models.PublishOffline    // 已下线
 )
 
-// ListApi GET /group1/api?scope=all 逻辑：scope=all 忽略 groupId，查全量；否则按 groupId 查询。
-func ListApi() func(ctx context.Context, c *app.RequestContext) {
+// ==================== Path Param Validation ====================
+
+// parsePathParams 提取 URI 中所有 {name} 占位符，返回有序名称列表
+// 非法情况：未闭合 '{'、多余 '}'、空 '{}'、名称含 '/{}'、同名重复
+func parsePathParams(uri string) ([]string, error) {
+	var names []string
+	seen := make(map[string]struct{})
+	i := 0
+	for i < len(uri) {
+		if uri[i] == '{' {
+			end := strings.IndexByte(uri[i:], '}')
+			if end < 0 {
+				return nil, fmt.Errorf("unclosed '{' in uri: %s", uri)
+			}
+			name := uri[i+1 : i+end]
+			if name == "" {
+				return nil, fmt.Errorf("empty placeholder '{}' in uri: %s", uri)
+			}
+			if strings.ContainsAny(name, "/{}") {
+				return nil, fmt.Errorf("invalid placeholder '{%s}' in uri: %s", name, uri)
+			}
+			if _, dup := seen[name]; dup {
+				return nil, fmt.Errorf("duplicate placeholder '{%s}' in uri: %s", name, uri)
+			}
+			seen[name] = struct{}{}
+			names = append(names, name)
+			i += end + 1
+			continue
+		}
+		if uri[i] == '}' {
+			return nil, fmt.Errorf("unexpected '}' in uri: %s", uri)
+		}
+		i++
+	}
+	return names, nil
+}
+
+// validatePathParams 校验 ReqUri 与 BackendUri 的占位符：格式合法、数目一致、内容匹配
+func validatePathParams(reqUri, backendUri string) error {
+	reqNames, err := parsePathParams(reqUri)
+	if err != nil {
+		return fmt.Errorf("req_uri invalid: %w", err)
+	}
+	beNames, err := parsePathParams(backendUri)
+	if err != nil {
+		return fmt.Errorf("backend_uri invalid: %w", err)
+	}
+	if len(reqNames) != len(beNames) {
+		return fmt.Errorf("path param count mismatch: req_uri has %d, backend_uri has %d", len(reqNames), len(beNames))
+	}
+	reqSet := make(map[string]struct{}, len(reqNames))
+	for _, n := range reqNames {
+		reqSet[n] = struct{}{}
+	}
+	beSet := make(map[string]struct{}, len(beNames))
+	for _, n := range beNames {
+		beSet[n] = struct{}{}
+	}
+	for n := range reqSet {
+		if _, ok := beSet[n]; !ok {
+			return fmt.Errorf("path param '{%s}' in req_uri not found in backend_uri", n)
+		}
+	}
+	for n := range beSet {
+		if _, ok := reqSet[n]; !ok {
+			return fmt.Errorf("path param '{%s}' in backend_uri not found in req_uri", n)
+		}
+	}
+	return nil
+}
+
+// ==================== Handlers ====================
+
+// ListApiByGroup 按分组分页查询 API 接口；scope=all 时忽略 groupId 查全量
+func ListApiByGroup() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
 		klog := slog.FromCtx(ctx)
+
+		groupId := c.Param("groupId")
+		if groupId == "" {
+			klog.Warnf("list api by group, groupId empty")
+			c.JSON(400, answer.ResBody(answer.EcodeInvalidRequestErr, "groupId cannot be empty", nil))
+			return
+		}
+		if !utils.CheckUuid(groupId) {
+			klog.Warnf("list api by group, groupId is invalid. [%s]", groupId)
+			c.JSON(400, answer.ResBody(answer.EcodeInvalidRequestErr, "groupId is invalid", nil))
+			return
+		}
+
 		limit, offset, err := common.GetPagingQuery(c)
 		if err != nil {
 			klog.Errorf("GetPagingQuery err: %s", err)
@@ -65,16 +153,25 @@ func ListApi() func(ctx context.Context, c *app.RequestContext) {
 			c.JSON(500, answer.ResBody(answer.EcodeError, err.Error(), nil))
 			return
 		}
-		list, count, err := dao.ListApiInterface(limit, offset)
+
+		scope := c.Query("scope")
+		var list []*models.OrmApiInterface
+		var count int64
+		if scope == "all" {
+			// scope=all：忽略 groupId，查全量
+			list, count, err = dao.ListApiInterface(limit, offset)
+		} else {
+			list, count, err = dao.PageApiInterfaceByGroupID(groupId, limit, offset)
+		}
 		if err != nil {
-			klog.Error("ListApiInterface err:: ", err)
+			klog.Error("list api failed: ", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
 			return
 		}
 
 		result := make([]*ApiInterface, len(list))
 		for k, v := range list {
-			item := &ApiInterface{
+			result[k] = &ApiInterface{
 				ID:         v.ID,
 				GroupID:    v.GroupID,
 				Name:       v.Name,
@@ -91,7 +188,6 @@ func ListApi() func(ctx context.Context, c *app.RequestContext) {
 				CreateTime: v.CreateTime,
 				UpdateTime: v.UpdateTime,
 			}
-			result[k] = item
 		}
 
 		pageInfo := answer.SetPageInfo(limit, offset, count)
@@ -163,6 +259,13 @@ func CreateApi() func(ctx context.Context, c *app.RequestContext) {
 		if !utils.CheckUuid(req.LcID) {
 			klog.Warnf("create api lcID invalid. [%s]", req.LcID)
 			c.JSON(400, answer.ResBody(answer.EcodeInvalidRequestErr, "lcID is invalid uuid", nil))
+			return
+		}
+
+		// 校验路径参数占位符：格式合法、数目一致、内容匹配
+		if err := validatePathParams(req.ReqUri, req.BackendUri); err != nil {
+			klog.Warnf("create api path param validation failed, err: %v", err)
+			c.JSON(400, answer.ResBody(answer.EcodeInvalidRequestErr, err.Error(), nil))
 			return
 		}
 
@@ -250,7 +353,6 @@ func DeleteApi() func(ctx context.Context, c *app.RequestContext) {
 			klog.Errorf("UpdateApiInterface published api cannot be edited")
 			c.JSON(http.StatusBadRequest, answer.ResBody(answer.EcodeInvalidRequestErr, "published api cannot be edited.", nil))
 			return
-
 		}
 
 		if err := dao.DeleteApiInterface(id); err != nil {
@@ -260,7 +362,6 @@ func DeleteApi() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))
-
 	}
 }
 
@@ -333,7 +434,23 @@ func UpdateApi() func(ctx context.Context, c *app.RequestContext) {
 			klog.Errorf("UpdateApiInterface published api cannot be edited")
 			c.JSON(http.StatusBadRequest, answer.ResBody(answer.EcodeInvalidRequestErr, "published api cannot be edited.", nil))
 			return
+		}
 
+		// 路径有变更时校验占位符：用 DB 原值 + 本次变更合成最终值
+		if req.ReqUri != "" || req.BackendUri != "" {
+			finalReqUri := api.ReqUri
+			if req.ReqUri != "" {
+				finalReqUri = req.ReqUri
+			}
+			finalBackendUri := api.BackendUri
+			if req.BackendUri != "" {
+				finalBackendUri = req.BackendUri
+			}
+			if err := validatePathParams(finalReqUri, finalBackendUri); err != nil {
+				klog.Warnf("update api path param validation failed, id=%s err=%v", id, err)
+				c.JSON(400, answer.ResBody(answer.EcodeInvalidRequestErr, err.Error(), nil))
+				return
+			}
 		}
 
 		if err := dao.UpdateApiInterface(id, updateData); err != nil {
@@ -425,33 +542,21 @@ func ApiLifecycle() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		dao, err := models.NewSystemDBModel()
-		if err != nil {
-			klog.Errorf("NewDBModel err: %s", err)
-			c.JSON(500, answer.ResBody(answer.EcodeError, err.Error(), nil))
-			return
-		}
-		// offline operation
-		if publish == PublishOffline {
-			if err := dao.ApiInterface.OfflineApiById(ApiID); err != nil {
-				klog.Errorf("OfflineApiById err: %s", err)
+		switch publish {
+		case PublishOffline:
+			if err := OfflineApi(ApiID); err != nil {
+				klog.Errorf("offline api failed, id=%s err=%v", ApiID, err)
 				c.JSON(500, answer.ResBody(answer.EcodeError, "offline operation failed", nil))
 				return
 			}
-			if err := OfflineApi(ApiID); err != nil {
-				klog.Errorf("offline api, refresh cache failed, err: %v", err)
-			}
-		}
-		// publish online operation
-		if publish == PublishReleased {
-			if err := dao.ApiInterface.OnlineApiById(ApiID); err != nil {
-				klog.Errorf("OnlineApiById err: %s", err)
+		case PublishReleased:
+			if err := OnlineApi(ApiID); err != nil {
+				klog.Errorf("publish api failed, id=%s err=%v", ApiID, err)
 				c.JSON(500, answer.ResBody(answer.EcodeError, "publish operation failed", nil))
 				return
 			}
-			if err := OnlineApi(ApiID); err != nil {
-				klog.Errorf("online api, refresh cache failed, err: %v", err)
-			}
+		case PublishTesting:
+			// 测试中：当前代码不处理，保持原行为
 		}
 
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))

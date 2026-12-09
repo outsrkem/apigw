@@ -42,6 +42,16 @@ type MethodRoutes struct {
 	prefixRoutes    []*CachedRoute // Mode = "prefix"
 	anyExactRoutes  []*CachedRoute // Method = "Any" + Mode = "exact"
 	anyPrefixRoutes []*CachedRoute // Method = "Any" + Mode = "prefix"
+	paramTree       *paramTrieNode // 参数路由前缀树
+}
+
+// paramTrieNode 按 "/" 分段的参数路由前缀树节点
+type paramTrieNode struct {
+	staticChildren map[string]*paramTrieNode
+	paramChild     *paramTrieNode
+	paramName      string
+	routeByMethod  map[string]*CachedRoute
+	anyRoute       *CachedRoute
 }
 
 // GatewayCache in‑memory cache for gateway config
@@ -115,71 +125,285 @@ func filterRoute(routes []*CachedRoute, id string) []*CachedRoute {
 	return result
 }
 
-// matchSingleGroupRoute match route inside one group
-func matchSingleGroupRoute(mr *MethodRoutes, path, method string) *CachedRoute {
-	if mr == nil {
-		return nil
-	}
-	// priority 1: specific method + exact match
-	for _, r := range mr.exactRoutes {
-		if r.Method == method && r.ReqUri == path {
-			return r
-		}
-	}
+// ==================== Path Helpers & Param Trie ====================
 
-	// priority 2: specific method + prefix match，Select the longest prefix
-	var bestPrefix *CachedRoute
-	for _, r := range mr.prefixRoutes {
-		if r.Method == method && strings.HasPrefix(path, r.ReqUri) {
-			if bestPrefix == nil || len(r.ReqUri) > len(bestPrefix.ReqUri) {
-				bestPrefix = r
+// normalizePath 确保以 / 开头、合并连续 /、去尾部 /（根 "/" 除外）
+func normalizePath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	var b strings.Builder
+	b.Grow(len(p))
+	prevSlash := false
+	for _, c := range p {
+		if c == '/' {
+			if prevSlash {
+				continue
 			}
+			prevSlash = true
+		} else {
+			prevSlash = false
 		}
+		b.WriteRune(c)
 	}
-	if bestPrefix != nil {
-		return bestPrefix
+	s := b.String()
+	if len(s) > 1 && strings.HasSuffix(s, "/") {
+		s = s[:len(s)-1]
 	}
-
-	// priority 3: Any method + exact match
-	for _, r := range mr.anyExactRoutes {
-		if r.ReqUri == path {
-			return r
-		}
-	}
-
-	// priority 4: Any method + prefix match，Select the longest prefix
-	var bestAnyPrefix *CachedRoute
-	for _, r := range mr.anyPrefixRoutes {
-		if strings.HasPrefix(path, r.ReqUri) {
-			if bestAnyPrefix == nil || len(r.ReqUri) > len(bestAnyPrefix.ReqUri) {
-				bestAnyPrefix = r
-			}
-		}
-	}
-	return bestAnyPrefix
+	return s
 }
 
-// ==================== Core Query ====================
-
-// MatchRoute find matched route by host, path and http method
-func (c *GatewayCache) MatchRoute(host, path, method string) *CachedRoute {
-	c.RLock()
-	defer c.RUnlock()
-
-	gid, ok := c.hostIndex[host]
-	if ok {
-		return matchSingleGroupRoute(c.groupRoutes[gid], path, method)
+// splitPath 按 "/" 分段；根 "/" 返回空切片
+func splitPath(p string) []string {
+	if p == "" || p == "/" {
+		return nil
 	}
+	return strings.Split(strings.TrimPrefix(p, "/"), "/")
+}
 
-	// host not found, iterate default groups in order
-	for _, defGid := range c.defaultGroups {
-		route := matchSingleGroupRoute(c.groupRoutes[defGid], path, method)
-		if route != nil {
-			return route
+// isParamSeg 判断一个段是否为合法 {name}
+func isParamSeg(seg string) bool {
+	if len(seg) < 3 || seg[0] != '{' || seg[len(seg)-1] != '}' {
+		return false
+	}
+	name := seg[1 : len(seg)-1]
+	return name != "" && !strings.ContainsAny(name, "{}")
+}
+
+// isParamTemplate 判断 ReqUri 是否含至少一个合法参数段
+func isParamTemplate(reqUri string) bool {
+	for _, seg := range splitPath(reqUri) {
+		if isParamSeg(seg) {
+			return true
 		}
+	}
+	return false
+}
+
+// insert 将路由插入参数树；同层参数名不一致时不插入
+func (n *paramTrieNode) insert(segs []string, r *CachedRoute) {
+	if len(segs) == 0 {
+		if r.Method == RouteMethodAny {
+			n.anyRoute = r
+		} else {
+			if n.routeByMethod == nil {
+				n.routeByMethod = make(map[string]*CachedRoute)
+			}
+			n.routeByMethod[r.Method] = r
+		}
+		return
+	}
+	seg := segs[0]
+	if isParamSeg(seg) {
+		name := seg[1 : len(seg)-1]
+		if n.paramChild == nil {
+			n.paramChild = &paramTrieNode{paramName: name}
+		} else if n.paramChild.paramName != name {
+			return
+		}
+		n.paramChild.insert(segs[1:], r)
+		return
+	}
+	if n.staticChildren == nil {
+		n.staticChildren = make(map[string]*paramTrieNode)
+	}
+	child := n.staticChildren[seg]
+	if child == nil {
+		child = &paramTrieNode{}
+		n.staticChildren[seg] = child
+	}
+	child.insert(segs[1:], r)
+}
+
+// matchPath 路径匹配：静态优先，走不通回溯到参数分支；命中返回终点节点
+func (n *paramTrieNode) matchPath(segs []string, params map[string]string) *paramTrieNode {
+	if len(segs) == 0 {
+		if len(n.routeByMethod) > 0 || n.anyRoute != nil {
+			return n
+		}
+		return nil
+	}
+	seg := segs[0]
+	if child := n.staticChildren[seg]; child != nil {
+		if end := child.matchPath(segs[1:], params); end != nil {
+			return end
+		}
+	}
+	if n.paramChild != nil && seg != "" {
+		params[n.paramChild.paramName] = seg
+		if end := n.paramChild.matchPath(segs[1:], params); end != nil {
+			return end
+		}
+		delete(params, n.paramChild.paramName)
 	}
 	return nil
 }
+
+// deleteParamRoute 递归删除树中 ID 为 routeID 的终点
+func deleteParamRoute(n *paramTrieNode, routeID string) {
+	if n == nil {
+		return
+	}
+	for m, r := range n.routeByMethod {
+		if r.ID == routeID {
+			delete(n.routeByMethod, m)
+		}
+	}
+	if n.anyRoute != nil && n.anyRoute.ID == routeID {
+		n.anyRoute = nil
+	}
+	for _, child := range n.staticChildren {
+		deleteParamRoute(child, routeID)
+	}
+	if n.paramChild != nil {
+		deleteParamRoute(n.paramChild, routeID)
+	}
+}
+
+// isEmptyTree 判断参数树是否已无任何有效路由
+func isEmptyTree(n *paramTrieNode) bool {
+	if n == nil {
+		return true
+	}
+	if len(n.routeByMethod) > 0 || n.anyRoute != nil {
+		return false
+	}
+	for _, child := range n.staticChildren {
+		if !isEmptyTree(child) {
+			return false
+		}
+	}
+	if n.paramChild != nil && !isEmptyTree(n.paramChild) {
+		return false
+	}
+	return true
+}
+
+// ReplacePathParams 用 params 同名替换 template 中的 {name}；未提供的占位符原样保留
+func ReplacePathParams(template string, params map[string]string) string {
+	if len(params) == 0 {
+		return template
+	}
+	var b strings.Builder
+	b.Grow(len(template))
+	i := 0
+	for i < len(template) {
+		if template[i] == '{' {
+			if end := strings.IndexByte(template[i:], '}'); end >= 0 {
+				name := template[i+1 : i+end]
+				if v, ok := params[name]; ok {
+					b.WriteString(v)
+				} else {
+					b.WriteString(template[i : i+end+1])
+				}
+				i += end + 1
+				continue
+			}
+			b.WriteString(template[i:])
+			break
+		}
+		b.WriteByte(template[i])
+		i++
+	}
+	return b.String()
+}
+
+// ==================== Matching ====================
+
+// matchSingleGroupRoute 路径三层锁定：EXACT > PARAM > PREFIX；层内具体方法 > Any；方法不匹配不降级
+func matchSingleGroupRoute(mr *MethodRoutes, path, method string) (*CachedRoute, map[string]string) {
+	if mr == nil {
+		return nil, nil
+	}
+
+	// 层1：EXACT
+	exactPathHit := false
+	for _, r := range mr.exactRoutes {
+		if r.ReqUri == path {
+			exactPathHit = true
+			if r.Method == method {
+				return r, nil
+			}
+		}
+	}
+	for _, r := range mr.anyExactRoutes {
+		if r.ReqUri == path {
+			return r, nil
+		}
+	}
+	if exactPathHit {
+		return nil, nil
+	}
+
+	// 层2：PARAM
+	if mr.paramTree != nil {
+		params := make(map[string]string)
+		if end := mr.paramTree.matchPath(splitPath(path), params); end != nil {
+			if r := end.routeByMethod[method]; r != nil {
+				return r, params
+			}
+			if end.anyRoute != nil {
+				return end.anyRoute, params
+			}
+			return nil, nil
+		}
+	}
+
+	// 层3：PREFIX（最长前缀路径锁定，层内具体方法 > Any）
+	bestLen := -1
+	for _, r := range mr.prefixRoutes {
+		if strings.HasPrefix(path, r.ReqUri) && len(r.ReqUri) > bestLen {
+			bestLen = len(r.ReqUri)
+		}
+	}
+	for _, r := range mr.anyPrefixRoutes {
+		if strings.HasPrefix(path, r.ReqUri) && len(r.ReqUri) > bestLen {
+			bestLen = len(r.ReqUri)
+		}
+	}
+	if bestLen < 0 {
+		return nil, nil
+	}
+	for _, r := range mr.prefixRoutes {
+		if r.Method == method && len(r.ReqUri) == bestLen && strings.HasPrefix(path, r.ReqUri) {
+			return r, nil
+		}
+	}
+	for _, r := range mr.anyPrefixRoutes {
+		if len(r.ReqUri) == bestLen && strings.HasPrefix(path, r.ReqUri) {
+			return r, nil
+		}
+	}
+	return nil, nil
+}
+
+// MatchRoute 兼容原接口，丢弃参数
+func (c *GatewayCache) MatchRoute(host, path, method string) *CachedRoute {
+	r, _ := c.MatchRouteWithParams(host, path, method)
+	return r
+}
+
+// MatchRouteWithParams 返回命中路由与提取的路径参数
+func (c *GatewayCache) MatchRouteWithParams(host, path, method string) (*CachedRoute, map[string]string) {
+	c.RLock()
+	defer c.RUnlock()
+
+	path = normalizePath(path)
+	if gid, ok := c.hostIndex[host]; ok {
+		return matchSingleGroupRoute(c.groupRoutes[gid], path, method)
+	}
+	for _, defGid := range c.defaultGroups {
+		if r, p := matchSingleGroupRoute(c.groupRoutes[defGid], path, method); r != nil {
+			return r, p
+		}
+	}
+	return nil, nil
+}
+
+// ==================== Core Query ====================
 
 // GetChannel get load‑balance channel by id
 func (c *GatewayCache) GetChannel(lcID string) *CachedChannel {
@@ -326,7 +550,7 @@ func (c *GatewayCache) addRouteLocked(r *models.OrmApiInterface) {
 		GroupId:    r.GroupID,
 		Protocol:   r.Protocol,
 		Method:     r.Method,
-		ReqUri:     r.ReqUri,
+		ReqUri:     normalizePath(r.ReqUri),
 		BackendUri: r.BackendUri,
 		Mode:       r.Mode,
 		Auth:       r.Auth,
@@ -337,6 +561,14 @@ func (c *GatewayCache) addRouteLocked(r *models.OrmApiInterface) {
 	if mr == nil {
 		mr = &MethodRoutes{}
 		c.groupRoutes[r.GroupID] = mr
+	}
+	// 含 {name} 自动识别为参数路由，进前缀树
+	if isParamTemplate(route.ReqUri) {
+		if mr.paramTree == nil {
+			mr.paramTree = &paramTrieNode{}
+		}
+		mr.paramTree.insert(splitPath(route.ReqUri), route)
+		return
 	}
 	if r.Method == RouteMethodAny {
 		if r.Mode == RouteModeExact {
@@ -360,8 +592,9 @@ func (c *GatewayCache) deleteRoute(routeID string) {
 		mr.prefixRoutes = filterRoute(mr.prefixRoutes, routeID)
 		mr.anyExactRoutes = filterRoute(mr.anyExactRoutes, routeID)
 		mr.anyPrefixRoutes = filterRoute(mr.anyPrefixRoutes, routeID)
+		deleteParamRoute(mr.paramTree, routeID)
 		if len(mr.exactRoutes)+len(mr.prefixRoutes)+
-			len(mr.anyExactRoutes)+len(mr.anyPrefixRoutes) == 0 {
+			len(mr.anyExactRoutes)+len(mr.anyPrefixRoutes) == 0 && isEmptyTree(mr.paramTree) {
 			delete(c.groupRoutes, gid)
 		}
 	}
@@ -439,4 +672,86 @@ func (c *GatewayCache) ClearChannelCache(lcID string) {
 	c.Lock()
 	defer c.Unlock()
 	c.roundRobinIdx.Delete(lcID)
+}
+
+// ==================== Domain Incremental Update ====================
+
+// AddDomain 增量添加域名；返回 false 表示分组不存在，调用方可回退全量刷新
+func (c *GatewayCache) AddDomain(groupID, host string) bool {
+	if host == "" || groupID == "" {
+		return false
+	}
+	c.Lock()
+	defer c.Unlock()
+
+	g, ok := c.groupMap[groupID]
+	if !ok {
+		return false
+	}
+
+	// host 已绑到其它分组：从原分组摘除，保证 hostIndex 与 ValidHosts 一致
+	if oldGID, exists := c.hostIndex[host]; exists && oldGID != groupID {
+		if oldG, ok := c.groupMap[oldGID]; ok && oldG.ValidHosts != nil {
+			delete(oldG.ValidHosts, host)
+			if len(oldG.ValidHosts) == 0 {
+				c.addDefaultGroup(oldGID)
+			}
+		}
+	}
+
+	if g.ValidHosts == nil {
+		g.ValidHosts = make(map[string]bool)
+	}
+	g.ValidHosts[host] = true
+	c.hostIndex[host] = groupID
+	c.removeDefaultGroup(groupID)
+	return true
+}
+
+// DeleteDomain 增量删除域名
+func (c *GatewayCache) DeleteDomain(groupID, host string) {
+	if host == "" || groupID == "" {
+		return
+	}
+	c.Lock()
+	defer c.Unlock()
+
+	g, ok := c.groupMap[groupID]
+	if !ok {
+		return
+	}
+
+	delete(c.hostIndex, host)
+	if g.ValidHosts != nil {
+		delete(g.ValidHosts, host)
+	}
+	if len(g.ValidHosts) == 0 {
+		c.addDefaultGroup(groupID)
+	}
+}
+
+func (c *GatewayCache) removeDefaultGroup(groupID string) {
+	for i, id := range c.defaultGroups {
+		if id == groupID {
+			c.defaultGroups = append(c.defaultGroups[:i], c.defaultGroups[i+1:]...)
+			return
+		}
+	}
+}
+
+func (c *GatewayCache) addDefaultGroup(groupID string) {
+	for _, id := range c.defaultGroups {
+		if id == groupID {
+			return
+		}
+	}
+	c.defaultGroups = append(c.defaultGroups, groupID)
+}
+
+// HasGroup 判断分组是否已加载进缓存
+func (c *GatewayCache) HasGroup(groupID string) bool {
+	c.RLock()
+	defer c.RUnlock()
+	_, ok := c.groupMap[groupID]
+	return ok
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
-// ProxyDispatch returns hertz middleware handler function for unified proxy forwarding scheduling
 func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
 		klog := slog.FromCtx(ctx)
@@ -24,16 +23,16 @@ func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 		klog.Infof("receive new request: %s %s %s %s", host, method, path, clientIP)
 		klog.Debugf("raw request path:%s, request method:%s, real client ip:%s", path, method, clientIP)
 
-		// Step 1: Route matching to locate the target api interface configuration
+		// Step 1: Route matching（带 params）
 		klog.Debug("start route matching process")
-		route, err := service.RouteSvc.MatchRoute(ctx, host, path, method)
-		if err != nil || route == nil {
+		route, params := service.RouteSvc.MatchRouteWithParams(ctx, host, path, method)
+		if route == nil {
 			klog.Errorf("route match failed %s %s", method, path)
-			klog.Errorf("%v", err)
 			c.JSON(404, answer.NewResMessage(answer.EcodeStatusNotFound, "api does not exist", nil))
 			return
 		}
-		klog.Debugf("route match success, route id:%s,  lc id:%s, auth type:%s", route.ID, route.LcID, route.Auth)
+		klog.Debugf("route match success, route id:%s,  lc id:%s, auth type:%s, params:%v",
+			route.ID, route.LcID, route.Auth, params)
 
 		// Step 4: Select backend node
 		target, err := proxy.SelectTarget(route.LcID)
@@ -44,7 +43,7 @@ func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 		}
 		klog.Infof("load balance select node success | backend_node:%s", target)
 
-		// Step 5: Get load‑balancer channel configuration bound to current route
+		// Step 5: Get channel config
 		channel := service.RouteSvc.GetChannel(route.LcID)
 		if channel == nil {
 			klog.Errorf("load channel not found | lc_id:%s | route_id:%s", route.LcID, route.ID)
@@ -53,19 +52,19 @@ func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 		}
 		klog.Infof("get channel config success | channel_name:%s | raw_timeout:%dms | channel_status:%d", channel.Name, channel.Timeout, channel.Status)
 
-		// Step 6: Normalize timeout value & create context with request timeout limit
+		// Step 6: Timeout
 		timeoutMs := GetSafeTimeout(channel.Timeout)
 		reqCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 		defer cancel()
 		reqDuration := time.Duration(timeoutMs) * time.Millisecond
 		klog.Infof("request timeout normalized | final_timeout:%dms", timeoutMs)
 
-		// Step 7: Rewrite request path according to route matching rule
-		newUrl := RewritePath(path, route.ReqUri, route.BackendUri, route.Mode)
-		klog.Infof("path rewrite complete | original_path:%s | rewrite_path:%s", path, newUrl)
+		// Step 7: Rewrite path（带 params）
+		newUrl := RewritePath(path, route.ReqUri, route.BackendUri, route.Mode, params)
+		klog.Infof("path rewrite complete | original_path:%s | rewrite_path:%s | params:%v", path, newUrl, params)
 		klog.Debugf("path rewrite params: reqUri=%s, backendUri=%s, rewriteMode=%s", route.ReqUri, route.BackendUri, route.Mode)
 
-		// Step 8: Assemble complete request url with http/https schema
+		// Step 8: URL
 		var schema string
 		switch strings.ToUpper(route.Protocol) {
 		case "HTTPS":
@@ -76,18 +75,16 @@ func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 			klog.Debug("protocol identified as HTTP")
 		}
 		url := schema + target + newUrl
-		query := string(c.URI().QueryString())
-		if query != "" {
+		if query := string(c.URI().QueryString()); query != "" {
 			url += "?" + query
 		}
-
 		klog.Infof("forward target url: %s, request max timeout: %dms", url, timeoutMs)
 
-		// Step 9: Extract raw request body and convert hertz request headers to map structure
+		// Step 9: body & headers
 		body, _ := c.Body()
 		headers := proxy.SetReqHeaders(c)
 
-		// Step 10: build proxy request cfg
+		// Step 10: proxy cfg
 		cfg := proxy.GetProxyRequest()
 		klog.Debug("obtain RequestArgs instance from object pool")
 		cfg.Method = method
@@ -97,11 +94,9 @@ func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 		cfg.Body = body
 		cfg.Headers = headers
 		cfg.ReqTimeout = reqDuration
-		defer func() {
-			proxy.PutProxyRequest(cfg)
-		}()
+		defer func() { proxy.PutProxyRequest(cfg) }()
 
-		// Step 11: Distribute forwarding logic by authentication type
+		// Step 11: dispatch by auth
 		authType := strings.ToUpper(route.Auth)
 		klog.Debugf("resolved route authentication type: %s", authType)
 		switch authType {

@@ -1,8 +1,12 @@
+// src/models/m_api_domain.go
 package models
 
 import (
 	"apigw/src/pkg/common"
+	"errors"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 type IApiDomainDao interface {
@@ -37,6 +41,22 @@ func (d *DB) GetApiDomainByID(id int64) (*OrmApiDomain, error) {
 		return nil, err
 	}
 	return &data, nil
+}
+
+// GetApiDomainByUUID 按 uuid 查域名记录（解绑前取 host 用）
+func (d *DB) GetApiDomainByUUID(id string) (*OrmApiDomain, error) {
+	if id == "" {
+		return nil, nil
+	}
+	var item OrmApiDomain
+	err := d.db.Where("id = ?", id).First(&item).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &item, nil
 }
 
 // GetApiDomainByName queries domain by domain name with unique index

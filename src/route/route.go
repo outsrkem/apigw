@@ -1,3 +1,4 @@
+// src/route/route.go
 package route
 
 import (
@@ -48,7 +49,7 @@ func ApigwRoute(h *server.Hertz) {
 	internal.PATCH("/group/:id", apigroup.UpdateApiGroup())  // √ 修改分组
 
 	// -------------------------- API接口路由 --------------------------
-	internal.GET("/api", apinterface.ListApi())                    // √ 查询API接口
+	internal.GET("/:groupId/api", apinterface.ListApiByGroup())    // √ 查询API接口
 	internal.GET("/api/:id", apinterface.GetApiDetail())           // √ 获取API接口详情
 	internal.POST("/:groupId/api", apinterface.CreateApi())        // √ 新建API接口
 	internal.DELETE("/api/:id", apinterface.DeleteApi())           // √ 删除API接口
