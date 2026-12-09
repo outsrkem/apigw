@@ -100,6 +100,19 @@ func (d *DB) ListApiInterface(limit, offset int) ([]*OrmApiInterface, int64, err
 	return list, total, err
 }
 
+// PageApiInterfaceByGroupID 按分组 ID 分页查询 API 接口
+func (d *DB) PageApiInterfaceByGroupID(groupID string, limit, offset int) ([]*OrmApiInterface, int64, error) {
+	var list []*OrmApiInterface
+	var total int64
+	query := d.db.Model(&OrmApiInterface{}).Where("group_id = ?", groupID)
+
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	err := query.Limit(limit).Offset(offset).Order("kid DESC").Find(&list).Error
+	return list, total, err
+}
+
 // GetApiById query complete latest single api data by unique api id
 func (d *DB) GetApiById(apiId string) (*OrmApiInterface, error) {
 	var item OrmApiInterface

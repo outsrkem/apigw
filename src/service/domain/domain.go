@@ -64,6 +64,7 @@ func ListDomain() func(ctx context.Context, c *app.RequestContext) {
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, payload))
 	}
 }
+
 func BindDomain() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
 		klog := slog.FromCtx(ctx)
@@ -122,6 +123,11 @@ func BindDomain() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
+		// 刷新缓存（增量 + 全量兜底 + 重试）
+		if err := BindDomainCache(groupId, req.Name); err != nil {
+			klog.Errorf("refresh domain cache after bind failed, groupId=%s host=%s err=%v", groupId, req.Name, err)
+		}
+
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))
 	}
 }
@@ -160,6 +166,20 @@ func UnbindDomain() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
+		// 删除前取 host
+		rec, err := dao.GetApiDomainByUUID(id)
+		if err != nil {
+			klog.Errorf("GetApiDomainByUUID err: %v", err)
+			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
+			return
+		}
+		if rec == nil {
+			klog.Warnf("target domain record does not exist, id:[%s]", id)
+			c.JSON(404, answer.ResBody(answer.EcodeNotFound, "domain record does not exist.", nil))
+			return
+		}
+		host := rec.Name
+
 		rows, err := dao.Domain.Delete(id)
 		if err != nil {
 			klog.Errorf("DeleteApiDomain database delete failed, err: %v", err)
@@ -170,6 +190,11 @@ func UnbindDomain() func(ctx context.Context, c *app.RequestContext) {
 			klog.Warnf("target domain record does not exist, id:[%s]", id)
 			c.JSON(404, answer.ResBody(answer.EcodeNotFound, "domain record does not exist.", nil))
 			return
+		}
+
+		// 刷新缓存（增量 + 全量兜底 + 重试）
+		if err := UnbindDomainCache(groupId, host); err != nil {
+			klog.Errorf("refresh domain cache after unbind failed, groupId=%s host=%s err=%v", groupId, host, err)
 		}
 
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))

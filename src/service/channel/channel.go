@@ -1,3 +1,4 @@
+// src/service/channel/channel.go
 package channel
 
 import (
@@ -53,7 +54,7 @@ func ListChannel() func(ctx context.Context, c *app.RequestContext) {
 		}
 		result := make([]*LoadChannel, len(list))
 		for k, v := range list {
-			item := &LoadChannel{
+			result[k] = &LoadChannel{
 				ID:         v.ID,
 				Name:       v.Name,
 				Backend:    v.Backend,
@@ -64,7 +65,6 @@ func ListChannel() func(ctx context.Context, c *app.RequestContext) {
 				CreateTime: v.CreateTime,
 				UpdateTime: v.UpdateTime,
 			}
-			result[k] = item
 		}
 
 		pageInfo := answer.SetPageInfo(limit, offset, count)
@@ -113,19 +113,15 @@ func CreateChannel() func(ctx context.Context, c *app.RequestContext) {
 			CreateTime: t,
 			UpdateTime: t,
 		}
-		err = dao.LoadChannel.CreateLoadChannel(cate)
-		if err != nil {
+		if err = dao.LoadChannel.CreateLoadChannel(cate); err != nil {
 			klog.Errorf("create load channel record to db failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "failed to create load channel record in db.", nil))
 			return
 		}
 
-		go func() {
-			err := refreshLcCache(id)
-			if err != nil {
-				klog.Error("Cache refresh failed")
-			}
-		}()
+		if err := refreshLcCacheWithRetry(id); err != nil {
+			klog.Errorf("cache refresh failed after create, id=%s err=%v", id, err)
+		}
 
 		req.ID = id
 		req.CreateTime = t
@@ -185,9 +181,8 @@ func DeleteChannel() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		go func() {
-			deleteLcCache(id)
-		}()
+		// 同步删除缓存
+		deleteLcCache(id)
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))
 	}
 }
@@ -249,17 +244,18 @@ func UpdateChannel() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		// Check if the CA certificate exists
-		lcca, err := dao.GetLcCaByID(id)
-		if err != nil {
-			klog.Errorf("GetLcCaByID query failed, err: %v", err)
-			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
-			return
-		}
-		if lcca == nil {
-			klog.Warnf("lc ca record does not exist. id:[%s]", id)
-			c.JSON(404, answer.ResBody(answer.EcodeNotFound, "`ca_cert.id` does not exist.", nil))
-			return
+		if req.CaCert.ID != "" {
+			lcca, err := dao.GetLcCaByID(req.CaCert.ID)
+			if err != nil {
+				klog.Errorf("GetLcCaByID query failed, err: %v", err)
+				c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
+				return
+			}
+			if lcca == nil {
+				klog.Warnf("lc ca record does not exist. id:[%s]", req.CaCert.ID)
+				c.JSON(404, answer.ResBody(answer.EcodeNotFound, "`ca_cert.id` does not exist.", nil))
+				return
+			}
 		}
 
 		lc, err := dao.GetLoadChannelByID(id)
@@ -279,12 +275,9 @@ func UpdateChannel() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		go func() {
-			err := refreshLcCache(id)
-			if err != nil {
-				klog.Error("Cache refresh failed")
-			}
-		}()
+		if err := refreshLcCacheWithRetry(id); err != nil {
+			klog.Errorf("cache refresh failed after update, id=%s err=%v", id, err)
+		}
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))
 	}
 }
@@ -294,7 +287,7 @@ func GetChannelDetail() func(ctx context.Context, c *app.RequestContext) {
 		klog := slog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
-			klog.Warnf("delete load channel request, id is empty")
+			klog.Warnf("get load channel detail request, id is empty")
 			c.JSON(400, answer.ResBody(answer.EcodeInvalidApiId, "id cannot be empty", nil))
 			return
 		}
@@ -313,7 +306,7 @@ func GetChannelDetail() func(ctx context.Context, c *app.RequestContext) {
 
 		lc, err := dao.GetLoadChannelByID(id)
 		if err != nil {
-			klog.Errorf("query load channel list failed, err: %v", err)
+			klog.Errorf("query load channel by id failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
 			return
 		}
@@ -399,7 +392,6 @@ func SetChannelStatus() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		// The target value stays the same as the original value, not updating.
 		if channel.Status == status {
 			klog.Infof("channel %s already in target status %d, skip update", id, status)
 			c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, "status no change", nil))
@@ -418,12 +410,9 @@ func SetChannelStatus() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		go func() {
-			err := refreshLcCache(id)
-			if err != nil {
-				klog.Error("Cache refresh failed")
-			}
-		}()
+		if err := refreshLcCacheWithRetry(id); err != nil {
+			klog.Errorf("cache refresh failed after set status, id=%s status=%d err=%v", id, status, err)
+		}
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))
 	}
 }
