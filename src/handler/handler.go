@@ -35,7 +35,7 @@ func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 			route.ID, route.LcID, route.Auth, params)
 
 		// Step 4: Select backend node
-		target, err := proxy.SelectTarget(route.LcID)
+		target, err := proxy.SelectTarget(ctx, route.LcID)
 		if err != nil {
 			klog.Errorf("select backend node failed | route_id:%s | client_ip:%s | err:%v", route.ID, clientIP, err)
 			c.JSON(503, answer.NewResMessage(answer.EcodeUpstreamUnavailable, "Downstream service unavailable", nil))
@@ -44,7 +44,7 @@ func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 		klog.Infof("load balance select node success | backend_node:%s", target)
 
 		// Step 5: Get channel config
-		channel := service.RouteSvc.GetChannel(route.LcID)
+		channel := service.RouteSvc.GetChannel(ctx, route.LcID)
 		if channel == nil {
 			klog.Errorf("load channel not found | lc_id:%s | route_id:%s", route.LcID, route.ID)
 			c.JSON(503, answer.NewResMessage(answer.EcodeUpstreamUnavailable, "Load channel not found", nil))

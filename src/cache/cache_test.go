@@ -1,15 +1,14 @@
 // src/cache/cache_test.go
 // # 只跑 cache 包的测试
 // go test ./src/cache/ -v
-
 // # 只跑 cache 包、指定用例
 // go test ./src/cache/ -v -run TestMatchParamAndReplace
-
 // # 跑全部测试
 // go test ./... -v
 package cache
 
 import (
+	"context"
 	"testing"
 
 	"apigw/src/models"
@@ -17,9 +16,15 @@ import (
 
 func newRoute(id, groupID, method, reqUri, backendUri string) *models.OrmApiInterface {
 	return &models.OrmApiInterface{
-		ID: id, GroupID: groupID, Protocol: "HTTP", Method: method,
-		ReqUri: reqUri, BackendUri: backendUri, Mode: RouteModeExact,
-		Status: 1, Publish: 2,
+		ID:         id,
+		GroupID:    groupID,
+		Protocol:   "HTTP",
+		Method:     method,
+		ReqUri:     reqUri,
+		BackendUri: backendUri,
+		Mode:       RouteModeExact,
+		Status:     1,
+		Publish:    2,
 	}
 }
 
@@ -32,6 +37,7 @@ func newPrefixRoute(id, groupID, method, reqUri, backendUri string) *models.OrmA
 func buildCache(routes []*models.OrmApiInterface) *GatewayCache {
 	c := NewGatewayCache()
 	c.Refresh(
+		SystemContext(),
 		[]*models.OrmApiGroup{{ID: "g1", Name: "g", Status: 1}},
 		[]*models.OrmApiDomain{{GroupID: "g1", Name: "a.com", Status: 1}},
 		routes,
@@ -45,7 +51,7 @@ func TestMatchExact(t *testing.T) {
 	c := buildCache([]*models.OrmApiInterface{
 		newRoute("r1", "g1", "GET", "/v1/user/list", "/b/v1/user/list"),
 	})
-	r, p := c.MatchRouteWithParams("a.com", "/v1/user/list", "GET")
+	r, p := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/user/list", "GET")
 	if r == nil || r.ID != "r1" || len(p) != 0 {
 		t.Fatalf("exact fail: %v %v", r, p)
 	}
@@ -56,7 +62,7 @@ func TestMatchParamAndReplace(t *testing.T) {
 	c := buildCache([]*models.OrmApiInterface{
 		newRoute("r1", "g1", "GET", "/v1/{userid}/list", "/b/v1/{userid}/list"),
 	})
-	r, p := c.MatchRouteWithParams("a.com", "/v1/123456/list", "GET")
+	r, p := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/123456/list", "GET")
 	if r == nil || r.ID != "r1" || p["userid"] != "123456" {
 		t.Fatalf("param fail: %v %v", r, p)
 	}
@@ -71,10 +77,10 @@ func TestStaticPriorityOverParam(t *testing.T) {
 		newRoute("r1", "g1", "GET", "/v1/user/list", ""),
 		newRoute("r2", "g1", "GET", "/v1/{userid}/list", ""),
 	})
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/user/list", "GET"); r == nil || r.ID != "r1" {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/user/list", "GET"); r == nil || r.ID != "r1" {
 		t.Fatalf("static priority fail: %v", r)
 	}
-	if r, p := c.MatchRouteWithParams("a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r2" || p["userid"] != "123" {
+	if r, p := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r2" || p["userid"] != "123" {
 		t.Fatalf("param fail: %v %v", r, p)
 	}
 }
@@ -85,7 +91,7 @@ func TestParamPriorityOverPrefix(t *testing.T) {
 		newPrefixRoute("r1", "g1", "GET", "/v1", ""),
 		newRoute("r2", "g1", "GET", "/v1/{userid}/list", ""),
 	})
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r2" {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r2" {
 		t.Fatalf("param > prefix fail: %v", r)
 	}
 }
@@ -96,10 +102,10 @@ func TestLayerMethodPriority(t *testing.T) {
 		newRoute("r1", "g1", RouteMethodAny, "/v1/x", ""),
 		newRoute("r2", "g1", "GET", "/v1/x", ""),
 	})
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/x", "GET"); r == nil || r.ID != "r2" {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/x", "GET"); r == nil || r.ID != "r2" {
 		t.Fatalf("specific > any fail: %v", r)
 	}
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/x", "POST"); r == nil || r.ID != "r1" {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/x", "POST"); r == nil || r.ID != "r1" {
 		t.Fatalf("any fallback fail: %v", r)
 	}
 }
@@ -111,7 +117,7 @@ func TestNoDowngradeAcrossLayers(t *testing.T) {
 		newRoute("r2", "g1", "POST", "/v1/{userid}/list", ""),
 		newPrefixRoute("r3", "g1", "POST", "/v1", ""),
 	})
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/user/list", "POST"); r != nil {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/user/list", "POST"); r != nil {
 		t.Fatalf("expect nil (no downgrade), got %v", r)
 	}
 }
@@ -122,7 +128,7 @@ func TestBacktracking(t *testing.T) {
 		newRoute("r1", "g1", "GET", "/v1/user/{id}/profile", ""),
 		newRoute("r2", "g1", "GET", "/v1/{userid}/list", ""),
 	})
-	r, p := c.MatchRouteWithParams("a.com", "/v1/user/list", "GET")
+	r, p := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/user/list", "GET")
 	if r == nil || r.ID != "r2" || p["userid"] != "user" {
 		t.Fatalf("backtracking fail: %v %v", r, p)
 	}
@@ -134,10 +140,10 @@ func TestParamNameConflict(t *testing.T) {
 		newRoute("r1", "g1", "GET", "/v1/{userid}/list", ""),
 		newRoute("r2", "g1", "GET", "/v1/{uid}/detail", ""),
 	})
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r1" {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r1" {
 		t.Fatalf("r1 fail: %v", r)
 	}
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/123/detail", "GET"); r != nil {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/123/detail", "GET"); r != nil {
 		t.Fatalf("conflict should not insert, got %v", r)
 	}
 }
@@ -161,10 +167,10 @@ func TestNormalize(t *testing.T) {
 	c := buildCache([]*models.OrmApiInterface{
 		newRoute("r1", "g1", "GET", "/v1/user/list/", ""),
 	})
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/user/list", "GET"); r == nil || r.ID != "r1" {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/user/list", "GET"); r == nil || r.ID != "r1" {
 		t.Fatalf("tail-slash fail: %v", r)
 	}
-	if r, _ := c.MatchRouteWithParams("a.com", "//v1//user//list", "GET"); r == nil || r.ID != "r1" {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "//v1//user//list", "GET"); r == nil || r.ID != "r1" {
 		t.Fatalf("multi-slash fail: %v", r)
 	}
 }
@@ -174,7 +180,7 @@ func TestMultiParams(t *testing.T) {
 	c := buildCache([]*models.OrmApiInterface{
 		newRoute("r1", "g1", "GET", "/v1/{tenant}/user/{uid}/detail", "/b/{tenant}/{uid}"),
 	})
-	r, p := c.MatchRouteWithParams("a.com", "/v1/t1/user/u1/detail", "GET")
+	r, p := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/t1/user/u1/detail", "GET")
 	if r == nil || p["tenant"] != "t1" || p["uid"] != "u1" {
 		t.Fatalf("multi-params fail: %v %v", r, p)
 	}
@@ -188,7 +194,7 @@ func TestMatchRouteCompat(t *testing.T) {
 	c := buildCache([]*models.OrmApiInterface{
 		newRoute("r1", "g1", "GET", "/v1/{userid}/list", ""),
 	})
-	if r := c.MatchRoute("a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r1" {
+	if r := c.MatchRoute(context.Background(), "a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r1" {
 		t.Fatalf("compat fail: %v", r)
 	}
 }
@@ -199,34 +205,36 @@ func TestPrefixLongest(t *testing.T) {
 		newPrefixRoute("r1", "g1", "GET", "/v1", ""),
 		newPrefixRoute("r2", "g1", "GET", "/v1/user", ""),
 	})
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/user/abc", "GET"); r == nil || r.ID != "r2" {
+	if r, _ := c.MatchRouteWithParams(context.Background(), "a.com", "/v1/user/abc", "GET"); r == nil || r.ID != "r2" {
 		t.Fatalf("longest prefix fail: %v", r)
 	}
 }
 
 // 14. 增量：AddRoute / DeleteRoute
 func TestIncrementalAddDelete(t *testing.T) {
+	ctx := context.Background()
 	c := buildCache(nil)
-	c.AddRoute(newRoute("r1", "g1", "GET", "/v1/{userid}/list", ""))
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r1" {
+	c.AddRoute(ctx, newRoute("r1", "g1", "GET", "/v1/{userid}/list", ""))
+	if r, _ := c.MatchRouteWithParams(ctx, "a.com", "/v1/123/list", "GET"); r == nil || r.ID != "r1" {
 		t.Fatalf("add fail")
 	}
-	c.DeleteRoute("r1")
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/123/list", "GET"); r != nil {
+	c.DeleteRoute(ctx, "r1")
+	if r, _ := c.MatchRouteWithParams(ctx, "a.com", "/v1/123/list", "GET"); r != nil {
 		t.Fatalf("delete fail: %v", r)
 	}
 }
 
 // 15. 更新：UpdateRoute 参数路由
 func TestUpdateRoute(t *testing.T) {
+	ctx := context.Background()
 	c := buildCache([]*models.OrmApiInterface{
 		newRoute("r1", "g1", "GET", "/v1/{userid}/list", ""),
 	})
-	c.UpdateRoute(newRoute("r1", "g1", "GET", "/v1/{uid}/detail", ""))
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/123/list", "GET"); r != nil {
+	c.UpdateRoute(ctx, newRoute("r1", "g1", "GET", "/v1/{uid}/detail", ""))
+	if r, _ := c.MatchRouteWithParams(ctx, "a.com", "/v1/123/list", "GET"); r != nil {
 		t.Fatalf("old path should miss: %v", r)
 	}
-	if r, _ := c.MatchRouteWithParams("a.com", "/v1/123/detail", "GET"); r == nil || r.ID != "r1" {
+	if r, _ := c.MatchRouteWithParams(ctx, "a.com", "/v1/123/detail", "GET"); r == nil || r.ID != "r1" {
 		t.Fatalf("new path fail")
 	}
 }

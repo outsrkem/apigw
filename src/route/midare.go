@@ -1,7 +1,7 @@
 package route
 
 import (
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"strings"
 	"time"
@@ -12,16 +12,21 @@ import (
 
 func RequestId() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		xRequestId := string(c.GetHeader("X-Request-Id"))
 		if xRequestId == "" {
 			xRequestId = strings.ReplaceAll(uuid.New().String(), "-", "")
 			c.Request.Header.Set("X-Request-Id", xRequestId)
+			zlog.Warnf(ctx, "request id is empty, set new request id: %s", xRequestId)
 			klog.Warnf("request id is empty, Set a new request id: %s", xRequestId)
 		}
+
+		newCtx := zlog.NewCtxWithReqID(ctx, xRequestId)
 		c.Set("xRequestId", xRequestId)
+
 		klog.Infof("Accept the request. request id: [%s]", xRequestId)
-		c.Next(ctx)
+		c.Next(newCtx)
+
 		if c.Response.Header.Get("X-Request-Id") == "" {
 			c.Response.Header.Set("X-Request-Id", xRequestId)
 			klog.Debugf("Set X-Request-Id in response: %s", xRequestId)
@@ -31,18 +36,15 @@ func RequestId() app.HandlerFunc {
 
 func RequestRecorder() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
 		start := time.Now()
 		c.Next(ctx)
-		stop := time.Now()
-		latency := stop.Sub(start)
+		latency := time.Since(start)
 
-		klog.Infof("|%14s | %d | %d | %d |%7s %s",
+		zlog.Infof(ctx, "|%14s | %d |%7s %s",
 			latency,
-			len(c.Request.Body()),
-			len(c.Response.Body()),
 			c.Response.StatusCode(),
 			string(c.Request.Method()),
-			c.Request.URI().String())
+			c.Request.URI().String(),
+		)
 	}
 }

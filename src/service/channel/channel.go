@@ -119,7 +119,7 @@ func CreateChannel() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		if err := refreshLcCacheWithRetry(id); err != nil {
+		if err := refreshLcCacheWithRetry(ctx, id); err != nil {
 			klog.Errorf("cache refresh failed after create, id=%s err=%v", id, err)
 		}
 
@@ -182,7 +182,7 @@ func DeleteChannel() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		// 同步删除缓存
-		deleteLcCache(id)
+		deleteLcCache(ctx, id)
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))
 	}
 }
@@ -275,7 +275,7 @@ func UpdateChannel() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		if err := refreshLcCacheWithRetry(id); err != nil {
+		if err := refreshLcCacheWithRetry(ctx, id); err != nil {
 			klog.Errorf("cache refresh failed after update, id=%s err=%v", id, err)
 		}
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))
@@ -410,7 +410,7 @@ func SetChannelStatus() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		if err := refreshLcCacheWithRetry(id); err != nil {
+		if err := refreshLcCacheWithRetry(ctx, id); err != nil {
 			klog.Errorf("cache refresh failed after set status, id=%s status=%d err=%v", id, status, err)
 		}
 		c.JSON(http.StatusOK, answer.ResBody(answer.EcodeOK, nil, nil))

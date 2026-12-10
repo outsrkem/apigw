@@ -13,6 +13,7 @@ import (
 	"apigw/src/pkg/session"
 	"apigw/src/route"
 	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"time"
 
@@ -21,10 +22,14 @@ import (
 
 func main() {
 	cfg := config.InitConfig()
+	ctx := context.Background()
+	zlog.NewCtxWithReqID(context.Background(), "<SYSTEM>")
 
 	slog.InitLogger(&cfg.Apigw.Log)
+	zlog.InitLogger(&cfg.Apigw.Log)
+
 	var klog = slog.GetGlobal()
-	klog.Info("start apigw service...")
+	zlog.Info(ctx, "start apigw service...")
 
 	app := cfg.Apigw.App
 	rcfg := cfg.Apigw.Redis
@@ -44,13 +49,13 @@ func main() {
 	service.RouteSvc = service.NewRouteService(cacheIns)
 
 	// Load full route data from database into cache on service startup
-	err := helpers.LoadAndRefreshRoute(cacheIns)
+	err := helpers.LoadAndRefreshRoute(ctx, cacheIns)
 	if err != nil {
 		klog.Fatal("init route load failed", err)
 	}
 
 	// Load full channel configuration from database into cache on service startup
-	err = helpers.LoadAndRefreshChannel(cacheIns)
+	err = helpers.LoadAndRefreshChannel(ctx, cacheIns)
 	if err != nil {
 		klog.Fatal("init channel load failed", err)
 	}

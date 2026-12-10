@@ -41,12 +41,14 @@ func WatchRouteChange(ctx context.Context, c *cache.GatewayCache) {
 			}
 			klog.Info("receive refresh signal, reloading routes and channels")
 
-			err := LoadAndRefreshRoute(c)
+			sysCtx := cache.SystemContext()
+
+			err := LoadAndRefreshRoute(sysCtx, c)
 			if err != nil {
 				klog.Errorf("reload route failed: %v", err)
 			}
 
-			err = LoadAndRefreshChannel(c)
+			err = LoadAndRefreshChannel(sysCtx, c)
 			if err != nil {
 				klog.Errorf("reload channel failed: %v", err)
 			} else {
