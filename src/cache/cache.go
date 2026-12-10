@@ -2,26 +2,32 @@
 package cache
 
 import (
-	"apigw/src/models"
+	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"apigw/src/models"
+	"apigw/src/zlog"
 )
 
 const (
 	RouteModeExact  = "EXACT"  // Exact path matching mode
 	RouteModePrefix = "PREFIX" // Prefix the longest matching mode
 	RouteMethodAny  = "Any"    // Represent matching all HTTP request methods
+	SystemRequestID = "<SYSTEM>"
 )
 
 // ==================== Data Structures ====================
+
 // CachedRoute cached api route rule
 type CachedRoute struct {
 	ID, GroupId, Protocol, Method, ReqUri, BackendUri, Mode, Auth, LcID string
 	RateLimit                                                           int
 }
 
-// CachedChannel cached load‑balance backend channel
+// CachedChannel cached load-balance backend channel
 type CachedChannel struct {
 	ID, Name, CaCert    string
 	Timeout, HcInterval int
@@ -42,10 +48,10 @@ type MethodRoutes struct {
 	prefixRoutes    []*CachedRoute // Mode = "prefix"
 	anyExactRoutes  []*CachedRoute // Method = "Any" + Mode = "exact"
 	anyPrefixRoutes []*CachedRoute // Method = "Any" + Mode = "prefix"
-	paramTree       *paramTrieNode // 参数路由前缀树
+	paramTree       *paramTrieNode // parameter route prefix tree
 }
 
-// paramTrieNode 按 "/" 分段的参数路由前缀树节点
+// paramTrieNode prefix-tree node for {name} parameter routes
 type paramTrieNode struct {
 	staticChildren map[string]*paramTrieNode
 	paramChild     *paramTrieNode
@@ -54,7 +60,7 @@ type paramTrieNode struct {
 	anyRoute       *CachedRoute
 }
 
-// GatewayCache in‑memory cache for gateway config
+// GatewayCache in-memory cache for gateway config
 type GatewayCache struct {
 	sync.RWMutex
 	hostIndex     map[string]string // host → groupID
@@ -62,7 +68,7 @@ type GatewayCache struct {
 	groupRoutes   map[string]*MethodRoutes
 	groupMap      map[string]*CachedGroup
 	channelMap    map[string]*CachedChannel
-	roundRobinIdx sync.Map // channelID → round‑robin counter
+	roundRobinIdx sync.Map // channelID → round-robin counter
 }
 
 var GlobalCache *GatewayCache
@@ -81,6 +87,15 @@ func NewGatewayCache() *GatewayCache {
 // SetGlobalCache set global cache singleton
 func SetGlobalCache(c *GatewayCache) { GlobalCache = c }
 
+// ==================== System Context ====================
+
+// SystemContext returns a context with system request-id.
+// Used for background jobs: full refresh, init, scheduled tasks.
+// HTTP request context shall override it to carry real request_id.
+func SystemContext() context.Context {
+	return zlog.NewCtxWithReqID(context.Background(), SystemRequestID)
+}
+
 // ==================== Private Helper Functions ====================
 
 // isValidRoute check whether route can be loaded into cache
@@ -88,7 +103,7 @@ func isValidRoute(r *models.OrmApiInterface) bool {
 	return r != nil && r.Status == 1 && r.Publish == 2
 }
 
-// cleanChannelSchedule remove channel and its round‑robin state
+// cleanChannelSchedule remove channel and its round-robin state
 func (c *GatewayCache) cleanChannelSchedule(lcID string) {
 	delete(c.channelMap, lcID)
 	c.roundRobinIdx.Delete(lcID)
@@ -127,7 +142,7 @@ func filterRoute(routes []*CachedRoute, id string) []*CachedRoute {
 
 // ==================== Path Helpers & Param Trie ====================
 
-// normalizePath 确保以 / 开头、合并连续 /、去尾部 /（根 "/" 除外）
+// normalizePath ensure leading '/', collapse multiple '/', strip trailing '/' except root "/"
 func normalizePath(p string) string {
 	if p == "" {
 		return "/"
@@ -156,7 +171,7 @@ func normalizePath(p string) string {
 	return s
 }
 
-// splitPath 按 "/" 分段；根 "/" 返回空切片
+// splitPath split path by '/'; root "/" returns nil slice
 func splitPath(p string) []string {
 	if p == "" || p == "/" {
 		return nil
@@ -164,7 +179,7 @@ func splitPath(p string) []string {
 	return strings.Split(strings.TrimPrefix(p, "/"), "/")
 }
 
-// isParamSeg 判断一个段是否为合法 {name}
+// isParamSeg check whether segment is valid {name} placeholder
 func isParamSeg(seg string) bool {
 	if len(seg) < 3 || seg[0] != '{' || seg[len(seg)-1] != '}' {
 		return false
@@ -173,7 +188,7 @@ func isParamSeg(seg string) bool {
 	return name != "" && !strings.ContainsAny(name, "{}")
 }
 
-// isParamTemplate 判断 ReqUri 是否含至少一个合法参数段
+// isParamTemplate detect whether ReqUri contains at least one {name} param segment
 func isParamTemplate(reqUri string) bool {
 	for _, seg := range splitPath(reqUri) {
 		if isParamSeg(seg) {
@@ -183,7 +198,7 @@ func isParamTemplate(reqUri string) bool {
 	return false
 }
 
-// insert 将路由插入参数树；同层参数名不一致时不插入
+// insert route into param trie; reject insert if param-name conflict at same level
 func (n *paramTrieNode) insert(segs []string, r *CachedRoute) {
 	if len(segs) == 0 {
 		if r.Method == RouteMethodAny {
@@ -218,7 +233,7 @@ func (n *paramTrieNode) insert(segs []string, r *CachedRoute) {
 	child.insert(segs[1:], r)
 }
 
-// matchPath 路径匹配：静态优先，走不通回溯到参数分支；命中返回终点节点
+// matchPath static first, fallback to param-child; return end node on hit
 func (n *paramTrieNode) matchPath(segs []string, params map[string]string) *paramTrieNode {
 	if len(segs) == 0 {
 		if len(n.routeByMethod) > 0 || n.anyRoute != nil {
@@ -242,7 +257,7 @@ func (n *paramTrieNode) matchPath(segs []string, params map[string]string) *para
 	return nil
 }
 
-// deleteParamRoute 递归删除树中 ID 为 routeID 的终点
+// deleteParamRoute recursively remove route with given id from trie
 func deleteParamRoute(n *paramTrieNode, routeID string) {
 	if n == nil {
 		return
@@ -263,7 +278,7 @@ func deleteParamRoute(n *paramTrieNode, routeID string) {
 	}
 }
 
-// isEmptyTree 判断参数树是否已无任何有效路由
+// isEmptyTree check whether trie contains no effective route
 func isEmptyTree(n *paramTrieNode) bool {
 	if n == nil {
 		return true
@@ -282,7 +297,7 @@ func isEmptyTree(n *paramTrieNode) bool {
 	return true
 }
 
-// ReplacePathParams 用 params 同名替换 template 中的 {name}；未提供的占位符原样保留
+// ReplacePathParams substitute {name} placeholders; keep unknown placeholders untouched
 func ReplacePathParams(template string, params map[string]string) string {
 	if len(params) == 0 {
 		return template
@@ -313,13 +328,12 @@ func ReplacePathParams(template string, params map[string]string) string {
 
 // ==================== Matching ====================
 
-// matchSingleGroupRoute 路径三层锁定：EXACT > PARAM > PREFIX；层内具体方法 > Any；方法不匹配不降级
+// matchSingleGroupRoute priority: EXACT > PARAM > PREFIX; concrete-method before Any
 func matchSingleGroupRoute(mr *MethodRoutes, path, method string) (*CachedRoute, map[string]string) {
 	if mr == nil {
 		return nil, nil
 	}
-
-	// 层1：EXACT
+	// layer 1: EXACT
 	exactPathHit := false
 	for _, r := range mr.exactRoutes {
 		if r.ReqUri == path {
@@ -338,7 +352,7 @@ func matchSingleGroupRoute(mr *MethodRoutes, path, method string) (*CachedRoute,
 		return nil, nil
 	}
 
-	// 层2：PARAM
+	// layer 2: PARAM trie
 	if mr.paramTree != nil {
 		params := make(map[string]string)
 		if end := mr.paramTree.matchPath(splitPath(path), params); end != nil {
@@ -352,7 +366,7 @@ func matchSingleGroupRoute(mr *MethodRoutes, path, method string) (*CachedRoute,
 		}
 	}
 
-	// 层3：PREFIX（最长前缀路径锁定，层内具体方法 > Any）
+	// layer3: PREFIX longest match
 	bestLen := -1
 	for _, r := range mr.prefixRoutes {
 		if strings.HasPrefix(path, r.ReqUri) && len(r.ReqUri) > bestLen {
@@ -380,91 +394,208 @@ func matchSingleGroupRoute(mr *MethodRoutes, path, method string) (*CachedRoute,
 	return nil, nil
 }
 
-// MatchRoute 兼容原接口，丢弃参数
-func (c *GatewayCache) MatchRoute(host, path, method string) *CachedRoute {
-	r, _ := c.MatchRouteWithParams(host, path, method)
+// MatchRoute compatibility wrapper, discard path-params
+func (c *GatewayCache) MatchRoute(ctx context.Context, host, path, method string) *CachedRoute {
+	r, _ := c.MatchRouteWithParams(ctx, host, path, method)
 	return r
 }
 
-// MatchRouteWithParams 返回命中路由与提取的路径参数
-func (c *GatewayCache) MatchRouteWithParams(host, path, method string) (*CachedRoute, map[string]string) {
+// MatchRouteWithParams return matched route and extracted path-parameters
+func (c *GatewayCache) MatchRouteWithParams(ctx context.Context, host, path, method string) (*CachedRoute, map[string]string) {
+	lg := zlog.FromCtx(ctx)
 	c.RLock()
 	defer c.RUnlock()
-
 	path = normalizePath(path)
 	if gid, ok := c.hostIndex[host]; ok {
-		return matchSingleGroupRoute(c.groupRoutes[gid], path, method)
+		lg.Debugf("cache match: host bound to group, host=%s, group_id=%s, path=%s, method=%s", host, gid, path, method)
+		r, p := matchSingleGroupRoute(c.groupRoutes[gid], path, method)
+		if r == nil {
+			lg.Debugf("cache match: no route in bound group, host=%s, group_id=%s, path=%s, method=%s", host, gid, path, method)
+			return nil, nil
+		}
+		lg.Debugf("cache match: route hit, host=%s, group_id=%s, path=%s, method=%s, route_id=%s, req_uri=%s, mode=%s, lc_id=%s",
+			host, gid, path, method, r.ID, r.ReqUri, r.Mode, r.LcID)
+		return r, p
 	}
+	lg.Debugf("cache match: host not bound, try default groups, host=%s, path=%s, method=%s, default_group_count=%d",
+		host, path, method, len(c.defaultGroups))
 	for _, defGid := range c.defaultGroups {
 		if r, p := matchSingleGroupRoute(c.groupRoutes[defGid], path, method); r != nil {
+			lg.Debugf("cache match: route hit in default group, host=%s, group_id=%s, path=%s, method=%s, route_id=%s, req_uri=%s, mode=%s, lc_id=%s",
+				host, defGid, path, method, r.ID, r.ReqUri, r.Mode, r.LcID)
 			return r, p
 		}
 	}
+	lg.Debugf("cache match: no route hit in any default group, host=%s, path=%s, method=%s", host, path, method)
 	return nil, nil
 }
 
 // ==================== Core Query ====================
 
-// GetChannel get load‑balance channel by id
-func (c *GatewayCache) GetChannel(lcID string) *CachedChannel {
+// GetChannel get load-balance channel by id
+func (c *GatewayCache) GetChannel(ctx context.Context, lcID string) *CachedChannel {
+	lg := zlog.FromCtx(ctx)
 	c.RLock()
 	defer c.RUnlock()
-	return c.channelMap[lcID]
+	ch := c.channelMap[lcID]
+	if ch == nil {
+		lg.Debugf("cache get channel: not found, lc_id=%s", lcID)
+		return nil
+	}
+	lg.Debugf("cache get channel: hit, lc_id=%s, name=%s, nodes=%d", lcID, ch.Name, len(ch.Nodes))
+	return ch
 }
 
 // ==================== Full Refresh Methods ====================
 
 // Refresh full reload: groups + domains + routes + channels
-func (c *GatewayCache) Refresh(
-	groups []*models.OrmApiGroup,
-	domains []*models.OrmApiDomain,
-	routes []*models.OrmApiInterface,
-	channels []*models.OrmLoadChannel,
-) {
+func (c *GatewayCache) Refresh(ctx context.Context, groups []*models.OrmApiGroup, domains []*models.OrmApiDomain, routes []*models.OrmApiInterface, channels []*models.OrmLoadChannel) {
+	lg := zlog.FromCtx(ctx)
+	lg.Infof("cache full refresh start, in_groups=%d, in_domains=%d, in_routes=%d, in_channels=%d",
+		len(groups), len(domains), len(routes), len(channels))
 	c.Lock()
-	defer c.Unlock()
-	c.refreshGroups(groups, domains)
-	c.refreshRoutes(routes)
-	c.refreshChannels(channels)
+	c.refreshGroups(ctx, groups, domains)
+	c.refreshRoutes(ctx, routes)
+	c.refreshChannels(ctx, channels)
+	stats := c.snapshotStatsLocked()
+	c.Unlock()
+	lg.Infof("cache full refresh done, loaded_groups=%d, loaded_route_groups=%d, loaded_routes=%d, loaded_channels=%d, host_index=%d, default_groups=%d",
+		stats.groups, stats.routeGroups, stats.routes, stats.channels, stats.hosts, stats.defaultGroups)
 }
 
 // RefreshRoute reload groups, domains and routes, keep channels unchanged
-func (c *GatewayCache) RefreshRoute(
-	groups []*models.OrmApiGroup,
-	domains []*models.OrmApiDomain,
-	routes []*models.OrmApiInterface,
-) {
+func (c *GatewayCache) RefreshRoute(ctx context.Context, groups []*models.OrmApiGroup, domains []*models.OrmApiDomain, routes []*models.OrmApiInterface) {
+	lg := zlog.FromCtx(ctx)
+	lg.Infof("cache refresh route start, in_groups=%d, in_domains=%d, in_routes=%d",
+		len(groups), len(domains), len(routes))
 	c.Lock()
-	defer c.Unlock()
-	c.refreshGroups(groups, domains)
-	c.refreshRoutes(routes)
+	c.refreshGroups(ctx, groups, domains)
+	c.refreshRoutes(ctx, routes)
+	stats := c.snapshotStatsLocked()
+	c.Unlock()
+	lg.Infof("cache refresh route done, loaded_groups=%d, loaded_route_groups=%d, loaded_routes=%d, host_index=%d, default_groups=%d, kept_channels=%d",
+		stats.groups, stats.routeGroups, stats.routes, stats.hosts, stats.defaultGroups, stats.channels)
 }
 
-// RefreshChannel reload load‑balance channels only
-func (c *GatewayCache) RefreshChannel(channels []*models.OrmLoadChannel) {
+// RefreshChannel reload load-balance channels only
+func (c *GatewayCache) RefreshChannel(ctx context.Context, channels []*models.OrmLoadChannel) {
+	lg := zlog.FromCtx(ctx)
+	lg.Infof("cache refresh channel start, in_channels=%d", len(channels))
 	c.Lock()
-	defer c.Unlock()
-	c.refreshChannels(channels)
+	c.refreshChannels(ctx, channels)
+	stats := c.snapshotStatsLocked()
+	c.Unlock()
+	lg.Infof("cache refresh channel done, loaded_channels=%d, kept_groups=%d, kept_route_groups=%d",
+		stats.channels, stats.groups, stats.routeGroups)
 }
 
-// ==================== Internal Full‑Refresh Private Methods ====================
+// cacheStats snapshot of cache metrics
+type cacheStats struct {
+	groups        int
+	routeGroups   int
+	routes        int
+	channels      int
+	hosts         int
+	defaultGroups int
+}
 
-func (c *GatewayCache) refreshGroups(groups []*models.OrmApiGroup, domains []*models.OrmApiDomain) {
+// snapshotStatsLocked collect cache statistics; MUST be called under write-lock
+func (c *GatewayCache) snapshotStatsLocked() cacheStats {
+	s := cacheStats{
+		groups:        len(c.groupMap),
+		routeGroups:   len(c.groupRoutes),
+		channels:      len(c.channelMap),
+		hosts:         len(c.hostIndex),
+		defaultGroups: len(c.defaultGroups),
+	}
+	for _, mr := range c.groupRoutes {
+		s.routes += len(mr.exactRoutes) + len(mr.prefixRoutes) +
+			len(mr.anyExactRoutes) + len(mr.anyPrefixRoutes)
+		s.routes += countParamRoutes(mr.paramTree)
+	}
+	return s
+}
+
+// dumpStatsDebug obtains cache statistics snapshot and prints as ASCII table at debug level.
+// It acquires lock internally. Skip heavy computation if debug log is disabled.
+func (c *GatewayCache) dumpStatsDebug(ctx context.Context, action string) {
+	lg := zlog.FromCtx(ctx)
+	if !lg.IsDebug() {
+		return
+	}
+
+	c.Lock()
+	stats := c.snapshotStatsLocked()
+	c.Unlock()
+
+	var sb strings.Builder
+	sb.WriteString("\ncache stats snapshot[action=")
+	sb.WriteString(action)
+	sb.WriteString("]\n")
+	sb.WriteString("+---------------+-------+\n")
+	sb.WriteString("| Item          | Value |\n")
+	sb.WriteString("+---------------+-------+\n")
+
+	fmt.Fprintf(&sb, "| groups        | %-5d |\n", stats.groups)
+	fmt.Fprintf(&sb, "| routeGroups   | %-5d |\n", stats.routeGroups)
+	fmt.Fprintf(&sb, "| routes        | %-5d |\n", stats.routes)
+	fmt.Fprintf(&sb, "| channels      | %-5d |\n", stats.channels)
+	fmt.Fprintf(&sb, "| hosts         | %-5d |\n", stats.hosts)
+	fmt.Fprintf(&sb, "| defaultGroups | %-5d |\n", stats.defaultGroups)
+
+	sb.WriteString("+---------------+-------+")
+
+	lg.Debug(sb.String())
+}
+
+// countParamRoutes count total routes stored inside param-trie
+func countParamRoutes(n *paramTrieNode) int {
+	if n == nil {
+		return 0
+	}
+	cnt := len(n.routeByMethod)
+	if n.anyRoute != nil {
+		cnt++
+	}
+	for _, child := range n.staticChildren {
+		cnt += countParamRoutes(child)
+	}
+	if n.paramChild != nil {
+		cnt += countParamRoutes(n.paramChild)
+	}
+	return cnt
+}
+
+// ==================== Internal Full-Refresh Private Methods ====================
+
+func (c *GatewayCache) refreshGroups(ctx context.Context, groups []*models.OrmApiGroup, domains []*models.OrmApiDomain) {
+	lg := zlog.FromCtx(ctx)
 	c.hostIndex = make(map[string]string)
 	c.defaultGroups = make([]string, 0)
 	c.groupMap = make(map[string]*CachedGroup)
 
 	domainCount := make(map[string]int)
+	skippedDomain := 0
 	for _, d := range domains {
-		if d.Status != 1 || domainCount[d.GroupID] >= 8 {
+		if d.Status != 1 {
+			skippedDomain++
+			lg.Debugf("cache refresh groups: skip domain, status != 1, host=%s, group_id=%s, status=%d", d.Name, d.GroupID, d.Status)
+			continue
+		}
+		if domainCount[d.GroupID] >= 8 {
+			skippedDomain++
+			lg.Debugf("cache refresh groups: skip domain, group exceeds 8 hosts, host=%s, group_id=%s", d.Name, d.GroupID)
 			continue
 		}
 		c.hostIndex[d.Name] = d.GroupID
 		domainCount[d.GroupID]++
 	}
 
+	skippedGroup := 0
 	for _, g := range groups {
 		if g.Status != 1 {
+			skippedGroup++
+			lg.Debugf("cache refresh groups: skip group, status != 1, group_id=%s, name=%s, status=%d", g.ID, g.Name, g.Status)
 			continue
 		}
 		hosts := make(map[string]bool)
@@ -483,64 +614,103 @@ func (c *GatewayCache) refreshGroups(groups []*models.OrmApiGroup, domains []*mo
 			ValidHosts: hosts,
 		}
 	}
+	lg.Debugf("cache refresh groups done, in_groups=%d, in_domains=%d, loaded_groups=%d, host_index=%d, default_groups=%d, skipped_groups=%d, skipped_domains=%d",
+		len(groups), len(domains), len(c.groupMap), len(c.hostIndex), len(c.defaultGroups), skippedGroup, skippedDomain)
 }
 
-func (c *GatewayCache) refreshRoutes(routes []*models.OrmApiInterface) {
+func (c *GatewayCache) refreshRoutes(ctx context.Context, routes []*models.OrmApiInterface) {
+	lg := zlog.FromCtx(ctx)
 	c.groupRoutes = make(map[string]*MethodRoutes)
-
+	skippedNoGroup := 0
+	added := 0
 	for _, r := range routes {
 		if !isValidRoute(r) {
 			continue
 		}
 		if _, ok := c.groupMap[r.GroupID]; !ok {
+			skippedNoGroup++
+			lg.Debugf("cache refresh routes: skip route, group not loaded, api_id=%s, group_id=%s, req_uri=%s", r.ID, r.GroupID, r.ReqUri)
 			continue
 		}
 		c.addRouteLocked(r)
+		added++
 	}
+	lg.Debugf("cache refresh routes done, in_routes=%d, added=%d, skipped_no_group=%d, route_groups=%d",
+		len(routes), added, skippedNoGroup, len(c.groupRoutes))
 }
 
-func (c *GatewayCache) refreshChannels(channels []*models.OrmLoadChannel) {
+func (c *GatewayCache) refreshChannels(ctx context.Context, channels []*models.OrmLoadChannel) {
+	lg := zlog.FromCtx(ctx)
 	c.channelMap = make(map[string]*CachedChannel)
+	skipped := 0
 	for _, ch := range channels {
 		if ch.Status != 1 {
+			skipped++
+			lg.Debugf("cache refresh channels: skip channel, status != 1, lc_id=%s, name=%s, status=%d", ch.ID, ch.Name, ch.Status)
 			continue
 		}
-		c.channelMap[ch.ID] = toCachedChannel(ch)
+		cached := toCachedChannel(ch)
+		c.channelMap[ch.ID] = cached
+		lg.Debugf("cache refresh channels: loaded, lc_id=%s, name=%s, nodes=%d", ch.ID, ch.Name, len(cached.Nodes))
 	}
+	lg.Debugf("cache refresh channels done, in_channels=%d, loaded_channels=%d, skipped=%d", len(channels), len(c.channelMap), skipped)
 }
 
 // ==================== Route Incremental Update ====================
 
 // AddRoute add single route to cache
-func (c *GatewayCache) AddRoute(r *models.OrmApiInterface) {
-	c.Lock()
-	defer c.Unlock()
+func (c *GatewayCache) AddRoute(ctx context.Context, r *models.OrmApiInterface) {
 	if !isValidRoute(r) {
 		return
 	}
+	lg := zlog.FromCtx(ctx)
+	c.Lock()
 	if _, ok := c.groupMap[r.GroupID]; !ok {
+		c.Unlock()
+		lg.Warnf("cache add route: skipped, group not loaded, api_id=%s, group_id=%s", r.ID, r.GroupID)
 		return
 	}
 	c.addRouteLocked(r)
+	c.Unlock()
+	lg.Infof("cache add route, api_id=%s, group_id=%s, method=%s, req_uri=%s, mode=%s, lc_id=%s",
+		r.ID, r.GroupID, r.Method, r.ReqUri, r.Mode, r.LcID)
+	c.dumpStatsDebug(ctx, "AddRoute")
 }
 
 // UpdateRoute update existing single route
-func (c *GatewayCache) UpdateRoute(r *models.OrmApiInterface) {
+func (c *GatewayCache) UpdateRoute(ctx context.Context, r *models.OrmApiInterface) {
+	lg := zlog.FromCtx(ctx)
 	c.Lock()
-	defer c.Unlock()
 	c.deleteRoute(r.ID)
+	added := false
 	if isValidRoute(r) {
 		if _, ok := c.groupMap[r.GroupID]; ok {
 			c.addRouteLocked(r)
+			added = true
 		}
 	}
+	c.Unlock()
+	if added {
+		lg.Infof("cache update route, api_id=%s, group_id=%s, method=%s, req_uri=%s, mode=%s, lc_id=%s",
+			r.ID, r.GroupID, r.Method, r.ReqUri, r.Mode, r.LcID)
+	} else if isValidRoute(r) {
+		lg.Warnf("cache update route: removed old route but not re-added, group not loaded, api_id=%s, group_id=%s", r.ID, r.GroupID)
+	} else {
+		lg.Infof("cache update route: route became invalid, removed only, api_id=%s", r.ID)
+	}
+
+	c.dumpStatsDebug(ctx, "UpdateRoute")
 }
 
 // DeleteRoute remove route by id
-func (c *GatewayCache) DeleteRoute(routeID string) {
+func (c *GatewayCache) DeleteRoute(ctx context.Context, routeID string) {
+	lg := zlog.FromCtx(ctx)
 	c.Lock()
-	defer c.Unlock()
 	c.deleteRoute(routeID)
+	c.Unlock()
+	lg.Infof("cache delete route, api_id=%s", routeID)
+
+	c.dumpStatsDebug(ctx, "DeleteRoute")
 }
 
 // addRouteLocked add route, must hold write lock before calling
@@ -562,7 +732,6 @@ func (c *GatewayCache) addRouteLocked(r *models.OrmApiInterface) {
 		mr = &MethodRoutes{}
 		c.groupRoutes[r.GroupID] = mr
 	}
-	// 含 {name} 自动识别为参数路由，进前缀树
 	if isParamTemplate(route.ReqUri) {
 		if mr.paramTree == nil {
 			mr.paramTree = &paramTrieNode{}
@@ -602,94 +771,135 @@ func (c *GatewayCache) deleteRoute(routeID string) {
 
 // ==================== Channel Incremental Update ====================
 
-// AddChannel add single load‑balance channel
-func (c *GatewayCache) AddChannel(ch *models.OrmLoadChannel) {
-	c.Lock()
-	defer c.Unlock()
+// AddChannel add single load-balance channel
+func (c *GatewayCache) AddChannel(ctx context.Context, ch *models.OrmLoadChannel) {
+	lg := zlog.FromCtx(ctx)
 	if ch.Status != 1 {
+		lg.Debugf("cache add channel: skipped, status != 1, lc_id=%s, status=%d", ch.ID, ch.Status)
 		return
 	}
-	c.channelMap[ch.ID] = toCachedChannel(ch)
+	cached := toCachedChannel(ch)
+	c.Lock()
+	c.channelMap[ch.ID] = cached
+	c.Unlock()
+	lg.Infof("cache add channel, lc_id=%s, name=%s, nodes=%d", ch.ID, ch.Name, len(cached.Nodes))
 }
 
-// UpdateChannel update single load‑balance channel
-func (c *GatewayCache) UpdateChannel(ch *models.OrmLoadChannel) {
+// UpdateChannel update single load-balance channel
+func (c *GatewayCache) UpdateChannel(ctx context.Context, ch *models.OrmLoadChannel) {
+	lg := zlog.FromCtx(ctx)
 	c.Lock()
-	defer c.Unlock()
 	if ch.Status != 1 {
 		c.cleanChannelSchedule(ch.ID)
+		c.Unlock()
+		lg.Infof("cache update channel: status != 1, removed, lc_id=%s, status=%d", ch.ID, ch.Status)
 		return
 	}
-	c.channelMap[ch.ID] = toCachedChannel(ch)
+	cached := toCachedChannel(ch)
+	c.channelMap[ch.ID] = cached
+	c.Unlock()
+	lg.Infof("cache update channel, lc_id=%s, name=%s, nodes=%d", ch.ID, ch.Name, len(cached.Nodes))
 }
 
 // DeleteSingleChannel public entry to delete channel and its scheduler state
-func (c *GatewayCache) DeleteSingleChannel(lcID string) {
+func (c *GatewayCache) DeleteSingleChannel(ctx context.Context, lcID string) {
+	lg := zlog.FromCtx(ctx)
 	c.Lock()
-	defer c.Unlock()
 	c.cleanChannelSchedule(lcID)
+	c.Unlock()
+	lg.Infof("cache delete channel, lc_id=%s", lcID)
 }
 
 // RefreshSingleRoute reload one route
-func (c *GatewayCache) RefreshSingleRoute(apiID string, newRoute *models.OrmApiInterface) {
+func (c *GatewayCache) RefreshSingleRoute(ctx context.Context, apiID string, newRoute *models.OrmApiInterface) {
+	lg := zlog.FromCtx(ctx)
 	c.Lock()
-	defer c.Unlock()
 	c.deleteRoute(apiID)
-	if isValidRoute(newRoute) {
-		if _, ok := c.groupMap[newRoute.GroupID]; ok {
-			c.addRouteLocked(newRoute)
-		}
-	}
-}
-
-// RefreshSingleChannel reload one load‑balance channel
-func (c *GatewayCache) RefreshSingleChannel(lcID string, newChannel *models.OrmLoadChannel) {
-	c.Lock()
-	defer c.Unlock()
-	if newChannel == nil || newChannel.Status != 1 {
-		c.cleanChannelSchedule(lcID)
+	if !isValidRoute(newRoute) {
+		c.Unlock()
+		lg.Infof("cache refresh single route: route invalid, removed, api_id=%s", apiID)
+		c.dumpStatsDebug(ctx, "RefreshSingleRoute")
 		return
 	}
-	c.channelMap[newChannel.ID] = toCachedChannel(newChannel)
+	if _, ok := c.groupMap[newRoute.GroupID]; !ok {
+		c.Unlock()
+		lg.Warnf("cache refresh single route: group not loaded, route not added, api_id=%s, group_id=%s", apiID, newRoute.GroupID)
+		c.dumpStatsDebug(ctx, "RefreshSingleRoute")
+		return
+	}
+	c.addRouteLocked(newRoute)
+	c.Unlock()
+	lg.Infof("cache refresh single route, api_id=%s, group_id=%s, method=%s, req_uri=%s, mode=%s, lc_id=%s",
+		apiID, newRoute.GroupID, newRoute.Method, newRoute.ReqUri, newRoute.Mode, newRoute.LcID)
+	c.dumpStatsDebug(ctx, "RefreshSingleRoute")
 }
 
-// ==================== Round‑Robin Load Balancer ====================
+// RefreshSingleChannel reload one load-balance channel
+func (c *GatewayCache) RefreshSingleChannel(ctx context.Context, lcID string, newChannel *models.OrmLoadChannel) {
+	lg := zlog.FromCtx(ctx)
+	c.Lock()
+	if newChannel == nil || newChannel.Status != 1 {
+		c.cleanChannelSchedule(lcID)
+		c.Unlock()
+		var status int8
+		if newChannel != nil {
+			status = newChannel.Status
+		}
+		lg.Infof("cache refresh single channel: removed, lc_id=%s, status=%d", lcID, status)
+		return
+	}
+	cached := toCachedChannel(newChannel)
+	c.channelMap[newChannel.ID] = cached
+	c.Unlock()
+	lg.Infof("cache refresh single channel, lc_id=%s, name=%s, nodes=%d", newChannel.ID, newChannel.Name, len(cached.Nodes))
+}
 
-// SelectNode pick backend node index using round‑robin
-func (c *GatewayCache) SelectNode(lcID string) int {
-	ch := c.GetChannel(lcID)
+// ==================== Round-Robin Load Balancer ====================
+
+// SelectNode pick backend node index using round-robin
+func (c *GatewayCache) SelectNode(ctx context.Context, lcID string) int {
+	lg := zlog.FromCtx(ctx)
+	ch := c.GetChannel(ctx, lcID)
 	if ch == nil || len(ch.Nodes) == 0 {
+		lg.Warnf("cache select node: channel empty, lc_id=%s", lcID)
 		return -1
 	}
 	val, _ := c.roundRobinIdx.LoadOrStore(lcID, new(int64))
 	cnt := val.(*int64)
 	old := atomic.AddInt64(cnt, 1)
-	return int(old-1) % len(ch.Nodes)
+	idx := int(old-1) % len(ch.Nodes)
+	lg.Debugf("cache select node, lc_id=%s, node_idx=%d, node=%s, node_count=%d, counter=%d",
+		lcID, idx, ch.Nodes[idx], len(ch.Nodes), old-1)
+	return idx
 }
 
-// ClearChannelCache delete round‑robin counter for channel
-func (c *GatewayCache) ClearChannelCache(lcID string) {
+// ClearChannelCache delete round-robin counter for channel
+func (c *GatewayCache) ClearChannelCache(ctx context.Context, lcID string) {
+	lg := zlog.FromCtx(ctx)
 	c.Lock()
-	defer c.Unlock()
 	c.roundRobinIdx.Delete(lcID)
+	c.Unlock()
+	lg.Debugf("cache clear channel round-robin counter, lc_id=%s", lcID)
 }
 
 // ==================== Domain Incremental Update ====================
 
-// AddDomain 增量添加域名；返回 false 表示分组不存在，调用方可回退全量刷新
-func (c *GatewayCache) AddDomain(groupID, host string) bool {
+// AddDomain incrementally bind host to group; return false if target group not exists
+func (c *GatewayCache) AddDomain(ctx context.Context, groupID, host string) bool {
 	if host == "" || groupID == "" {
+		zlog.FromCtx(ctx).Warnf("cache add domain: skipped, empty args, group_id=%s, host=%s", groupID, host)
 		return false
 	}
+	lg := zlog.FromCtx(ctx)
 	c.Lock()
-	defer c.Unlock()
 
 	g, ok := c.groupMap[groupID]
 	if !ok {
+		c.Unlock()
+		lg.Warnf("cache add domain: skipped, group not loaded, group_id=%s, host=%s", groupID, host)
 		return false
 	}
 
-	// host 已绑到其它分组：从原分组摘除，保证 hostIndex 与 ValidHosts 一致
 	if oldGID, exists := c.hostIndex[host]; exists && oldGID != groupID {
 		if oldG, ok := c.groupMap[oldGID]; ok && oldG.ValidHosts != nil {
 			delete(oldG.ValidHosts, host)
@@ -697,6 +907,7 @@ func (c *GatewayCache) AddDomain(groupID, host string) bool {
 				c.addDefaultGroup(oldGID)
 			}
 		}
+		lg.Infof("cache add domain: host migrated, host=%s, from_group=%s, to_group=%s", host, oldGID, groupID)
 	}
 
 	if g.ValidHosts == nil {
@@ -705,19 +916,24 @@ func (c *GatewayCache) AddDomain(groupID, host string) bool {
 	g.ValidHosts[host] = true
 	c.hostIndex[host] = groupID
 	c.removeDefaultGroup(groupID)
+	c.Unlock()
+	lg.Infof("cache add domain, group_id=%s, host=%s, group_host_count=%d", groupID, host, len(g.ValidHosts))
 	return true
 }
 
-// DeleteDomain 增量删除域名
-func (c *GatewayCache) DeleteDomain(groupID, host string) {
+// DeleteDomain unbind host from group
+func (c *GatewayCache) DeleteDomain(ctx context.Context, groupID, host string) {
 	if host == "" || groupID == "" {
+		zlog.FromCtx(ctx).Warnf("cache delete domain: skipped, empty args, group_id=%s, host=%s", groupID, host)
 		return
 	}
+	lg := zlog.FromCtx(ctx)
 	c.Lock()
-	defer c.Unlock()
 
 	g, ok := c.groupMap[groupID]
 	if !ok {
+		c.Unlock()
+		lg.Warnf("cache delete domain: skipped, group not loaded, group_id=%s, host=%s", groupID, host)
 		return
 	}
 
@@ -728,6 +944,9 @@ func (c *GatewayCache) DeleteDomain(groupID, host string) {
 	if len(g.ValidHosts) == 0 {
 		c.addDefaultGroup(groupID)
 	}
+	hostCount := len(g.ValidHosts)
+	c.Unlock()
+	lg.Infof("cache delete domain, group_id=%s, host=%s, group_host_count=%d", groupID, host, hostCount)
 }
 
 func (c *GatewayCache) removeDefaultGroup(groupID string) {
@@ -748,10 +967,12 @@ func (c *GatewayCache) addDefaultGroup(groupID string) {
 	c.defaultGroups = append(c.defaultGroups, groupID)
 }
 
-// HasGroup 判断分组是否已加载进缓存
-func (c *GatewayCache) HasGroup(groupID string) bool {
+// HasGroup check whether target group is loaded in-memory cache
+func (c *GatewayCache) HasGroup(ctx context.Context, groupID string) bool {
+	lg := zlog.FromCtx(ctx)
 	c.RLock()
-	defer c.RUnlock()
 	_, ok := c.groupMap[groupID]
+	c.RUnlock()
+	lg.Debugf("cache has group, group_id=%s, exists=%t", groupID, ok)
 	return ok
 }

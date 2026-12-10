@@ -544,13 +544,13 @@ func ApiLifecycle() func(ctx context.Context, c *app.RequestContext) {
 
 		switch publish {
 		case PublishOffline:
-			if err := OfflineApi(ApiID); err != nil {
+			if err := OfflineApi(ctx, ApiID); err != nil {
 				klog.Errorf("offline api failed, id=%s err=%v", ApiID, err)
 				c.JSON(500, answer.ResBody(answer.EcodeError, "offline operation failed", nil))
 				return
 			}
 		case PublishReleased:
-			if err := OnlineApi(ApiID); err != nil {
+			if err := OnlineApi(ctx, ApiID); err != nil {
 				klog.Errorf("publish api failed, id=%s err=%v", ApiID, err)
 				c.JSON(500, answer.ResBody(answer.EcodeError, "publish operation failed", nil))
 				return

@@ -2,6 +2,7 @@
 package apinterface
 
 import (
+	"context"
 	"time"
 
 	"apigw/src/cache"
@@ -9,7 +10,7 @@ import (
 )
 
 // refreshApiCache 查最新路由配置并刷新单路由缓存
-func refreshApiCache(apiID string) error {
+func refreshApiCache(ctx context.Context, apiID string) error {
 	dao, err := models.NewSystemDBModel()
 	if err != nil {
 		return err
@@ -18,15 +19,15 @@ func refreshApiCache(apiID string) error {
 	if err != nil {
 		return err
 	}
-	cache.GlobalCache.RefreshSingleRoute(apiID, newRoute)
+	cache.GlobalCache.RefreshSingleRoute(ctx, apiID, newRoute)
 	return nil
 }
 
 // refreshApiCacheWithRetry 带有限重试的缓存刷新
-func refreshApiCacheWithRetry(apiID string) error {
+func refreshApiCacheWithRetry(ctx context.Context, apiID string) error {
 	var err error
 	for i := 0; i < 3; i++ {
-		if err = refreshApiCache(apiID); err == nil {
+		if err = refreshApiCache(ctx, apiID); err == nil {
 			return nil
 		}
 		time.Sleep(time.Duration(i+1) * 50 * time.Millisecond)
@@ -35,7 +36,7 @@ func refreshApiCacheWithRetry(apiID string) error {
 }
 
 // OfflineApi 下线单个 API：改库状态 → 刷单路由缓存
-func OfflineApi(apiID string) error {
+func OfflineApi(ctx context.Context, apiID string) error {
 	dao, err := models.NewSystemDBModel()
 	if err != nil {
 		return err
@@ -43,11 +44,11 @@ func OfflineApi(apiID string) error {
 	if err = dao.ApiInterface.OfflineApiById(apiID); err != nil {
 		return err
 	}
-	return refreshApiCacheWithRetry(apiID)
+	return refreshApiCacheWithRetry(ctx, apiID)
 }
 
 // OnlineApi 上线单个 API：改库状态 → 刷单路由缓存
-func OnlineApi(apiID string) error {
+func OnlineApi(ctx context.Context, apiID string) error {
 	dao, err := models.NewSystemDBModel()
 	if err != nil {
 		return err
@@ -55,5 +56,5 @@ func OnlineApi(apiID string) error {
 	if err = dao.ApiInterface.OnlineApiById(apiID); err != nil {
 		return err
 	}
-	return refreshApiCacheWithRetry(apiID)
+	return refreshApiCacheWithRetry(ctx, apiID)
 }

@@ -124,7 +124,7 @@ func BindDomain() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		// 刷新缓存（增量 + 全量兜底 + 重试）
-		if err := BindDomainCache(groupId, req.Name); err != nil {
+		if err := BindDomainCache(ctx, groupId, req.Name); err != nil {
 			klog.Errorf("refresh domain cache after bind failed, groupId=%s host=%s err=%v", groupId, req.Name, err)
 		}
 
@@ -193,7 +193,7 @@ func UnbindDomain() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		// 刷新缓存（增量 + 全量兜底 + 重试）
-		if err := UnbindDomainCache(groupId, host); err != nil {
+		if err := UnbindDomainCache(ctx, groupId, host); err != nil {
 			klog.Errorf("refresh domain cache after unbind failed, groupId=%s host=%s err=%v", groupId, host, err)
 		}
 
