@@ -6,7 +6,7 @@ import (
 	"apigw/src/pkg/answer"
 	"apigw/src/pkg/common"
 	"apigw/src/pkg/utils"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"net/http"
 
@@ -32,7 +32,7 @@ type LoadChannel struct {
 
 func ListChannel() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		limit, offset, err := common.GetPagingQuery(c)
 		if err != nil {
 			klog.Errorf("parse pagination parameters failed, err: %s", err)
@@ -46,7 +46,7 @@ func ListChannel() func(ctx context.Context, c *app.RequestContext) {
 			c.JSON(500, answer.ResBody(answer.EcodeError, err.Error(), nil))
 			return
 		}
-		list, count, err := dao.ListLoadChannel(limit, offset)
+		list, count, err := dao.ListLoadChannel(ctx, limit, offset)
 		if err != nil {
 			klog.Errorf("query load channel list failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -79,7 +79,7 @@ func ListChannel() func(ctx context.Context, c *app.RequestContext) {
 
 func CreateChannel() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		var req LoadChannel
 		if err := c.BindJSON(&req); err != nil {
 			klog.Warnf("bind json failed, err: %v", err)
@@ -113,7 +113,7 @@ func CreateChannel() func(ctx context.Context, c *app.RequestContext) {
 			CreateTime: t,
 			UpdateTime: t,
 		}
-		if err = dao.LoadChannel.CreateLoadChannel(cate); err != nil {
+		if err = dao.LoadChannel.CreateLoadChannel(ctx, cate); err != nil {
 			klog.Errorf("create load channel record to db failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "failed to create load channel record in db.", nil))
 			return
@@ -132,7 +132,7 @@ func CreateChannel() func(ctx context.Context, c *app.RequestContext) {
 
 func DeleteChannel() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("delete load channel request, id is empty")
@@ -151,7 +151,7 @@ func DeleteChannel() func(ctx context.Context, c *app.RequestContext) {
 			c.JSON(500, answer.ResBody(answer.EcodeError, err.Error(), nil))
 			return
 		}
-		channel, err := dao.GetLoadChannelByID(id)
+		channel, err := dao.GetLoadChannelByID(ctx, id)
 		if err != nil {
 			klog.Errorf("query load channel by uuid failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -163,7 +163,7 @@ func DeleteChannel() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		apis, err := dao.ListApiInterfaceByLcID(id)
+		apis, err := dao.ListApiInterfaceByLcID(ctx, id)
 		if err != nil {
 			klog.Errorf("query associated api interfaces by channel id failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -175,7 +175,7 @@ func DeleteChannel() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		if err := dao.DeleteLoadChannel(id); err != nil {
+		if err := dao.DeleteLoadChannel(ctx, id); err != nil {
 			klog.Errorf("execute load channel delete statement failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "failed to delete load channel record from the database.", nil))
 			return
@@ -189,7 +189,7 @@ func DeleteChannel() func(ctx context.Context, c *app.RequestContext) {
 
 func UpdateChannel() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("update load channel request, id is empty")
@@ -245,7 +245,7 @@ func UpdateChannel() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		if req.CaCert.ID != "" {
-			lcca, err := dao.GetLcCaByID(req.CaCert.ID)
+			lcca, err := dao.GetLcCaByID(ctx, req.CaCert.ID)
 			if err != nil {
 				klog.Errorf("GetLcCaByID query failed, err: %v", err)
 				c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -258,7 +258,7 @@ func UpdateChannel() func(ctx context.Context, c *app.RequestContext) {
 			}
 		}
 
-		lc, err := dao.GetLoadChannelByID(id)
+		lc, err := dao.GetLoadChannelByID(ctx, id)
 		if err != nil {
 			klog.Errorf("query load channel by id failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -269,7 +269,7 @@ func UpdateChannel() func(ctx context.Context, c *app.RequestContext) {
 			c.JSON(404, answer.ResBody(answer.EcodeNotFound, "load channel record does not exist.", nil))
 			return
 		}
-		if err := dao.UpdateLoadChannel(id, updateData); err != nil {
+		if err := dao.UpdateLoadChannel(ctx, id, updateData); err != nil {
 			klog.Errorf("UpdateLoadChannel db update failed, err: %v", err)
 			c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "failed to update load channel record in db.", nil))
 			return
@@ -284,7 +284,7 @@ func UpdateChannel() func(ctx context.Context, c *app.RequestContext) {
 
 func GetChannelDetail() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("get load channel detail request, id is empty")
@@ -304,7 +304,7 @@ func GetChannelDetail() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		lc, err := dao.GetLoadChannelByID(id)
+		lc, err := dao.GetLoadChannelByID(ctx, id)
 		if err != nil {
 			klog.Errorf("query load channel by id failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -342,7 +342,7 @@ type LcStatusReq struct {
 
 func SetChannelStatus() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("set load channel status request, id is empty")
@@ -380,7 +380,7 @@ func SetChannelStatus() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		channel, err := dao.GetLoadChannelByID(id)
+		channel, err := dao.GetLoadChannelByID(ctx, id)
 		if err != nil {
 			klog.Errorf("query load channel by id failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -398,7 +398,7 @@ func SetChannelStatus() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		rows, err := dao.SetLoadChannelStatusById(id, status)
+		rows, err := dao.SetLoadChannelStatusById(ctx, id, status)
 		if err != nil {
 			klog.Errorf("update load channel status in db failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "failed to update load channel status in db.", nil))

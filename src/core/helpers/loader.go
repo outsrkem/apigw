@@ -19,19 +19,19 @@ func LoadAndRefreshRoute(ctx context.Context, c *cache.GatewayCache) error {
 	}
 
 	// 1. 加载分组
-	groups, _, err := dao.ListApiGroup(99999, 0)
+	groups, _, err := dao.ListApiGroup(ctx, 99999, 0)
 	if err != nil {
 		return err
 	}
 
 	// 2. 加载域名
-	domains, _, err := dao.ListApiDomain(99999, 0)
+	domains, _, err := dao.ListApiDomain(ctx, 99999, 0)
 	if err != nil {
 		return err
 	}
 
 	// 3. 加载路由
-	routes, _, err := dao.ListApiInterface(99999, 0)
+	routes, _, err := dao.ListApiInterface(ctx, 99999, 0)
 	if err != nil {
 		return err
 	}
@@ -58,7 +58,7 @@ func LoadAndRefreshChannel(ctx context.Context, c *cache.GatewayCache) error {
 		return err
 	}
 
-	list, _, err := dao.ListLoadChannel(99999, 0)
+	list, _, err := dao.ListLoadChannel(ctx, 99999, 0)
 	if err != nil {
 		return err
 	}

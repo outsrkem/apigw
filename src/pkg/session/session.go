@@ -3,7 +3,8 @@ package session
 import (
 	"apigw/src/cfgtypes"
 	"apigw/src/pkg/consts"
-	"apigw/src/slog"
+	"apigw/src/zlog"
+	"context"
 	"net/http"
 	"strconv"
 
@@ -51,14 +52,14 @@ func newRedisCfg(addr, passwd string, db, sma int) *redisCfg {
 	}
 }
 
-func CreateStoreRedis(r *cfgtypes.Redis, sessionMaxAge int) (app.HandlerFunc, error) {
-	klog := slog.GetGlobal()
+func CreateStoreRedis(ctx context.Context, r *cfgtypes.Redis, sessionMaxAge int) (app.HandlerFunc, error) {
+	klog := zlog.FromCtx(ctx)
 	rcfg := newRedisCfg(r.Addr, r.Password, r.Db, sessionMaxAge)
 	klog.Infof("session redis connect: %s://%s/%s", rcfg.network, rcfg.addr, rcfg.db)
 
 	store, err := redis.NewStoreWithDB(RedisPoolSize, rcfg.network, rcfg.addr, rcfg.passwd, rcfg.db, []byte(rcfg.sKey))
 	if err != nil {
-		klog.Fatalf("redis session create failed: %v", err)
+		klog.Errorf("redis session create failed: %v", err)
 		panic(err)
 	}
 
@@ -70,8 +71,8 @@ func CreateStoreRedis(r *cfgtypes.Redis, sessionMaxAge int) (app.HandlerFunc, er
 }
 
 // CreateStoreCookie 客户端Cookie存储Session
-func CreateStoreCookie(sessionMaxAge int) (app.HandlerFunc, error) {
-	klog := slog.GetGlobal()
+func CreateStoreCookie(ctx context.Context, sessionMaxAge int) (app.HandlerFunc, error) {
+	klog := zlog.FromCtx(ctx)
 	klog.Info("redis is not configured, use cookie store for session")
 
 	store := cookie.NewStore([]byte(CookieSecret))
@@ -83,12 +84,12 @@ func CreateStoreCookie(sessionMaxAge int) (app.HandlerFunc, error) {
 }
 
 // InitSession 全局会话初始化入口
-func InitSession(h *server.Hertz, r *cfgtypes.Redis) {
+func InitSession(ctx context.Context, h *server.Hertz, r *cfgtypes.Redis) {
 	var sessionHandler app.HandlerFunc
 	if r.Addr != "" {
-		sessionHandler, _ = CreateStoreRedis(r, DefaultSessionMaxAge)
+		sessionHandler, _ = CreateStoreRedis(ctx, r, DefaultSessionMaxAge)
 	} else {
-		sessionHandler, _ = CreateStoreCookie(DefaultSessionMaxAge)
+		sessionHandler, _ = CreateStoreCookie(ctx, DefaultSessionMaxAge)
 	}
 	h.Use(sessionHandler)
 }

@@ -2,7 +2,7 @@ package redis
 
 import (
 	"apigw/src/cfgtypes"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"time"
 
@@ -17,11 +17,11 @@ const (
 
 var Rdb *redis.Client
 
-func InitRedis(cfg *cfgtypes.Redis) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func InitRedis(ctx context.Context, cfg *cfgtypes.Redis) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	klog := slog.FromCtx(ctx)
+	klog := zlog.FromCtx(ctx)
 	klog.Info("Connect redis: ", cfg.Addr)
 
 	retries := 0
@@ -56,5 +56,5 @@ func InitRedis(cfg *cfgtypes.Redis) {
 		return
 	}
 
-	klog.Fatalf("redis connect failed after %d retries", maxRetries)
+	klog.Errorf("redis connect failed after %d retries", maxRetries)
 }

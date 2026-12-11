@@ -5,7 +5,7 @@ import (
 	"apigw/src/pkg/answer"
 	"apigw/src/pkg/common"
 	"apigw/src/pkg/utils"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"net/http"
 	"strings"
@@ -24,7 +24,7 @@ type ApiGroup struct {
 
 // Check if it's an invalid name
 func checkApiGroupNameNotValid(ctx context.Context, c *app.RequestContext, name string) bool {
-	klog := slog.FromCtx(ctx)
+	klog := zlog.FromCtx(ctx)
 	s := strings.TrimSpace(name)
 	if strings.Contains(name, " ") {
 		klog.Warnf("group name contains space: %s", name)
@@ -47,7 +47,7 @@ func checkApiGroupNameNotValid(ctx context.Context, c *app.RequestContext, name 
 
 func GroupList() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		limit, offset, err := common.GetPagingQuery(c)
 		if err != nil {
 			klog.Errorf("GetPagingQuery err: %s", err)
@@ -62,7 +62,7 @@ func GroupList() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		list, count, err := dao.ListApiGroup(limit, offset)
+		list, count, err := dao.ListApiGroup(ctx, limit, offset)
 		if err != nil {
 			klog.Error("FindItemAll err:: ", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -95,7 +95,7 @@ func GroupList() func(ctx context.Context, c *app.RequestContext) {
 
 func GetApiGroupDetail() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warn("query api group detail id is empty")
@@ -115,7 +115,7 @@ func GetApiGroupDetail() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		group, err := dao.GetApiGroupByID(id)
+		group, err := dao.GetApiGroupByID(ctx, id)
 		if err != nil {
 			klog.Errorf("GetApiGroupByID, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -141,7 +141,7 @@ func GetApiGroupDetail() func(ctx context.Context, c *app.RequestContext) {
 
 func CreateApiGroup() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		var req ApiGroup
 		if err := c.BindJSON(&req); err != nil {
 			klog.Warnf("bind json failed, err: %v", err)
@@ -165,7 +165,7 @@ func CreateApiGroup() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		group, err := dao.GetApiGroupByName(req.Name)
+		group, err := dao.GetApiGroupByName(ctx, req.Name)
 		if err != nil {
 			klog.Errorf("GetApiGroupByName err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -187,7 +187,7 @@ func CreateApiGroup() func(ctx context.Context, c *app.RequestContext) {
 			CreateTime: t,
 			UpdateTime: t,
 		}
-		err = dao.ApiGroup.Create(cate)
+		err = dao.ApiGroup.Create(ctx, cate)
 		if err != nil {
 			klog.Errorf("create group to db error: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "create group to db error.", nil))
@@ -205,13 +205,13 @@ func UpdateApiGroup() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
 		defer func() {
 			if err := recover(); err != nil {
-				klog := slog.FromCtx(ctx)
+				klog := zlog.FromCtx(ctx)
 				klog.Errorf("UpdateApiGroup panic recover, err: %v", err)
 				c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "server internal panic", nil))
 			}
 		}()
 
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if !utils.CheckUuid(id) {
 			errMsg := "api group id is invalid"
@@ -252,7 +252,7 @@ func UpdateApiGroup() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		targetGroup, err := dao.GetApiGroupByID(id)
+		targetGroup, err := dao.GetApiGroupByID(ctx, id)
 		if err != nil {
 			klog.Errorf("GetApiGroupByID err: %v", err)
 			c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -266,7 +266,7 @@ func UpdateApiGroup() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		if req.Name != "" {
-			existGroup, err := dao.GetApiGroupByName(req.Name)
+			existGroup, err := dao.GetApiGroupByName(ctx, req.Name)
 			if err != nil {
 				klog.Errorf("GetApiGroupByName err: %v", err)
 				c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -280,7 +280,7 @@ func UpdateApiGroup() func(ctx context.Context, c *app.RequestContext) {
 			}
 		}
 
-		if err := dao.UpdateApiGroup(id, updateData); err != nil {
+		if err := dao.UpdateApiGroup(ctx, id, updateData); err != nil {
 			klog.Errorf("UpdateApiGroup err: %v", err)
 			c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
 			return
@@ -292,7 +292,7 @@ func UpdateApiGroup() func(ctx context.Context, c *app.RequestContext) {
 
 func DeleteApiGroup() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("delete api group empty id")
@@ -313,7 +313,7 @@ func DeleteApiGroup() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		// Check if the API group exists
-		group, err := dao.GetApiGroupByID(id)
+		group, err := dao.GetApiGroupByID(ctx, id)
 		if err != nil {
 			klog.Errorf("GetApiGroupByID, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -326,7 +326,7 @@ func DeleteApiGroup() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		// Check if the API group is already used
-		api, err := dao.ListApiInterfaceByGroupID(id)
+		api, err := dao.ListApiInterfaceByGroupID(ctx, id)
 		if err != nil {
 			klog.Errorf("ListApiInterfaceByGroupID, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -338,7 +338,7 @@ func DeleteApiGroup() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		if err := dao.DeleteApiGroup(id); err != nil {
+		if err := dao.DeleteApiGroup(ctx, id); err != nil {
 			klog.Errorf("Error deleting api group, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "error deleting api group from the database.", nil))
 			return

@@ -15,7 +15,7 @@ func refreshApiCache(ctx context.Context, apiID string) error {
 	if err != nil {
 		return err
 	}
-	newRoute, err := dao.GetApiById(apiID)
+	newRoute, err := dao.GetApiById(ctx, apiID)
 	if err != nil {
 		return err
 	}
@@ -41,7 +41,7 @@ func OfflineApi(ctx context.Context, apiID string) error {
 	if err != nil {
 		return err
 	}
-	if err = dao.ApiInterface.OfflineApiById(apiID); err != nil {
+	if err = dao.ApiInterface.OfflineApiById(ctx, apiID); err != nil {
 		return err
 	}
 	return refreshApiCacheWithRetry(ctx, apiID)
@@ -53,7 +53,7 @@ func OnlineApi(ctx context.Context, apiID string) error {
 	if err != nil {
 		return err
 	}
-	if err = dao.ApiInterface.OnlineApiById(apiID); err != nil {
+	if err = dao.ApiInterface.OnlineApiById(ctx, apiID); err != nil {
 		return err
 	}
 	return refreshApiCacheWithRetry(ctx, apiID)

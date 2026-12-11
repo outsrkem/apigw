@@ -5,7 +5,6 @@ import (
 	"apigw/src/pkg/common"
 	"errors"
 
-	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
 
@@ -17,10 +16,9 @@ type LoadChannelDao struct{ db *gorm.DB }
 
 // DB encapsulates gorm instance, logger and environment information for database operations
 type DB struct {
-	db           *gorm.DB      // GORM database instance
-	Klog         *logrus.Entry // Log object for recording runtime information
-	instanceId   string        // Unique identification of service instance
-	CurrentTime  int64         // Unified timestamp used in business logic
+	db           *gorm.DB // GORM database instance
+	instanceId   string   // Unique identification of service instance
+	CurrentTime  int64    // Unified timestamp used in business logic
 	Domain       IApiDomainDao
 	ApiGroup     IApiGroupDao
 	ApiInterface IApiInterfaceDao

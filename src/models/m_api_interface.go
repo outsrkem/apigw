@@ -2,6 +2,7 @@ package models
 
 import (
 	"apigw/src/pkg/common"
+	"context"
 	"errors"
 	"time"
 
@@ -18,15 +19,15 @@ const (
 )
 
 type IApiInterfaceDao interface {
-	OfflineApiById(apiId string) error
-	OnlineApiById(apiId string) error
-	UpdateApiStatusById(apiID string, status int8) error
+	OfflineApiById(ctx context.Context, apiId string) error
+	OnlineApiById(ctx context.Context, apiId string) error
+	UpdateApiStatusById(ctx context.Context, apiID string, status int8) error
 }
 
 // UpdateApiStatusById updates api enable/disable status by api id
-func (d *ApiInterfaceDao) UpdateApiStatusById(apiID string, status int8) error {
+func (d *ApiInterfaceDao) UpdateApiStatusById(ctx context.Context, apiID string, status int8) error {
 	updateTime := common.CreateTimestamp()
-	return d.db.Model(&OrmApiInterface{}).
+	return d.db.WithContext(ctx).Model(&OrmApiInterface{}).
 		Where("id = ?", apiID).Updates(map[string]any{
 		"status":      status,
 		"update_time": updateTime,
@@ -34,9 +35,9 @@ func (d *ApiInterfaceDao) UpdateApiStatusById(apiID string, status int8) error {
 }
 
 // OfflineApiById temporarily offline single api, set publish_status to 3
-func (d *ApiInterfaceDao) OfflineApiById(apiId string) error {
+func (d *ApiInterfaceDao) OfflineApiById(ctx context.Context, apiId string) error {
 	now := common.CreateTimestamp()
-	return d.db.Model(&OrmApiInterface{}).Where("id = ?", apiId).
+	return d.db.WithContext(ctx).WithContext(ctx).Model(&OrmApiInterface{}).Where("id = ?", apiId).
 		Updates(map[string]any{
 			"publish":     PublishOffline,
 			"update_time": now,
@@ -44,9 +45,9 @@ func (d *ApiInterfaceDao) OfflineApiById(apiId string) error {
 }
 
 // OnlineApiById restore offline api online, set publish_status to 2
-func (d *ApiInterfaceDao) OnlineApiById(apiId string) error {
+func (d *ApiInterfaceDao) OnlineApiById(ctx context.Context, apiId string) error {
 	now := common.CreateTimestamp()
-	return d.db.Model(&OrmApiInterface{}).Where("id = ?", apiId).
+	return d.db.WithContext(ctx).WithContext(ctx).Model(&OrmApiInterface{}).Where("id = ?", apiId).
 		Updates(map[string]any{
 			"publish":     PublishReleased,
 			"update_time": now,
@@ -54,43 +55,43 @@ func (d *ApiInterfaceDao) OnlineApiById(apiId string) error {
 }
 
 // CreateApiInterface insert a new api interface record into database
-func (d *DB) CreateApiInterface(item *OrmApiInterface) error {
+func (d *DB) CreateApiInterface(ctx context.Context, item *OrmApiInterface) error {
 	now := common.CreateTimestamp()
 	item.CreateTime = now
 	item.UpdateTime = now
-	return d.db.Create(item).Error
+	return d.db.WithContext(ctx).Create(item).Error
 }
 
 // ListApiInterfaceByGroupID query api list under specified group unique uuid
-func (d *DB) ListApiInterfaceByGroupID(groupID string) ([]*OrmApiInterface, error) {
+func (d *DB) ListApiInterfaceByGroupID(ctx context.Context, groupID string) ([]*OrmApiInterface, error) {
 	var list []*OrmApiInterface
-	err := d.db.Where("group_id = ?", groupID).Find(&list).Error
+	err := d.db.WithContext(ctx).Where("group_id = ?", groupID).Find(&list).Error
 	return list, err
 }
 
 // ListApiInterfaceByLcID query all apis bound to specified load channel uuid
-func (d *DB) ListApiInterfaceByLcID(lcID string) ([]*OrmApiInterface, error) {
+func (d *DB) ListApiInterfaceByLcID(ctx context.Context, lcID string) ([]*OrmApiInterface, error) {
 	var list []*OrmApiInterface
-	err := d.db.Where("lc_id = ?", lcID).Order("kid DESC").Find(&list).Error
+	err := d.db.WithContext(ctx).Where("lc_id = ?", lcID).Order("kid DESC").Find(&list).Error
 	return list, err
 }
 
 // UpdateApiInterface update existing api interface record
-func (d *DB) UpdateApiInterface(id string, data map[string]any) error {
+func (d *DB) UpdateApiInterface(ctx context.Context, id string, data map[string]any) error {
 	data["update_time"] = common.CreateTimestamp()
-	return d.db.Model(&OrmApiInterface{}).Where("id=?", id).Updates(data).Error
+	return d.db.WithContext(ctx).Model(&OrmApiInterface{}).Where("id=?", id).Updates(data).Error
 }
 
 // DeleteApiInterface physically delete api record by primary id
-func (d *DB) DeleteApiInterface(id string) error {
-	return d.db.Delete(&OrmApiInterface{}, "id = ?", id).Error
+func (d *DB) DeleteApiInterface(ctx context.Context, id string) error {
+	return d.db.WithContext(ctx).Delete(&OrmApiInterface{}, "id = ?", id).Error
 }
 
 // ListApiInterface paginate query api interface list, return record list and total count
-func (d *DB) ListApiInterface(limit, offset int) ([]*OrmApiInterface, int64, error) {
+func (d *DB) ListApiInterface(ctx context.Context, limit, offset int) ([]*OrmApiInterface, int64, error) {
 	var list []*OrmApiInterface
 	var total int64
-	query := d.db.Model(&OrmApiInterface{})
+	query := d.db.WithContext(ctx).WithContext(ctx).Model(&OrmApiInterface{})
 
 	err := query.Count(&total).Error
 	if err != nil {
@@ -101,10 +102,10 @@ func (d *DB) ListApiInterface(limit, offset int) ([]*OrmApiInterface, int64, err
 }
 
 // PageApiInterfaceByGroupID 按分组 ID 分页查询 API 接口
-func (d *DB) PageApiInterfaceByGroupID(groupID string, limit, offset int) ([]*OrmApiInterface, int64, error) {
+func (d *DB) PageApiInterfaceByGroupID(ctx context.Context, groupID string, limit, offset int) ([]*OrmApiInterface, int64, error) {
 	var list []*OrmApiInterface
 	var total int64
-	query := d.db.Model(&OrmApiInterface{}).Where("group_id = ?", groupID)
+	query := d.db.WithContext(ctx).Model(&OrmApiInterface{}).Where("group_id = ?", groupID)
 
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -114,9 +115,9 @@ func (d *DB) PageApiInterfaceByGroupID(groupID string, limit, offset int) ([]*Or
 }
 
 // GetApiById query complete latest single api data by unique api id
-func (d *DB) GetApiById(apiId string) (*OrmApiInterface, error) {
+func (d *DB) GetApiById(ctx context.Context, apiId string) (*OrmApiInterface, error) {
 	var item OrmApiInterface
-	err := d.db.Where("id = ?", apiId).First(&item).Error
+	err := d.db.WithContext(ctx).Where("id = ?", apiId).First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -128,16 +129,16 @@ func (d *DB) GetApiById(apiId string) (*OrmApiInterface, error) {
 
 // ListAllEnabledApiInterface query all apis which are enabled and officially published
 // Filter condition: status=1(enabled), publish_status=2(published)
-func (d *DB) ListAllEnabledApiInterface() ([]*OrmApiInterface, error) {
+func (d *DB) ListAllEnabledApiInterface(ctx context.Context) ([]*OrmApiInterface, error) {
 	var list []*OrmApiInterface
-	err := d.db.Where("status = ? AND publish_status = ?", 1, 2).Find(&list).Error
+	err := d.db.WithContext(ctx).Where("status = ? AND publish_status = ?", 1, 2).Find(&list).Error
 	return list, err
 }
 
 // BatchOfflineApiByIds batch offline apis, set publish_status to 3
-func (d *DB) BatchOfflineApiByIds(apiIDs []string) error {
+func (d *DB) BatchOfflineApiByIds(ctx context.Context, apiIDs []string) error {
 	now := time.Now().UnixMilli()
-	return d.db.Model(&OrmApiInterface{}).
+	return d.db.WithContext(ctx).Model(&OrmApiInterface{}).
 		Where("id IN (?)", apiIDs).
 		Updates(map[string]any{
 			"publish_status": 3,
@@ -146,9 +147,9 @@ func (d *DB) BatchOfflineApiByIds(apiIDs []string) error {
 }
 
 // BatchOnlineApiByIds batch restore apis online, set publish_status to 2
-func (d *DB) BatchOnlineApiByIds(apiIDs []string) error {
+func (d *DB) BatchOnlineApiByIds(ctx context.Context, apiIDs []string) error {
 	now := time.Now().UnixMilli()
-	return d.db.Model(&OrmApiInterface{}).
+	return d.db.WithContext(ctx).Model(&OrmApiInterface{}).
 		Where("id IN (?)", apiIDs).
 		Updates(map[string]any{
 			"publish_status": 2,
@@ -157,9 +158,9 @@ func (d *DB) BatchOnlineApiByIds(apiIDs []string) error {
 }
 
 // BatchDisableApiByIds batch permanently disable apis, set status to 0
-func (d *DB) BatchDisableApiByIds(apiIDs []string) error {
+func (d *DB) BatchDisableApiByIds(ctx context.Context, apiIDs []string) error {
 	now := time.Now().UnixMilli()
-	return d.db.Model(&OrmApiInterface{}).
+	return d.db.WithContext(ctx).Model(&OrmApiInterface{}).
 		Where("id IN (?)", apiIDs).
 		Updates(map[string]any{
 			"status":      0,

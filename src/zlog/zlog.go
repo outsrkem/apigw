@@ -11,35 +11,43 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/natefinch/lumberjack"
 )
 
 // ---------------- context keys ----------------
+
 type loggerCtxKey struct{}
 type requestIdCtxKey struct{}
 
+// ctxValue carries a pre-built logger and its request_id.
+// Kept for backward compatibility with NewCtxWithLogger.
 type ctxValue struct {
 	logger    *slog.Logger
 	requestID string
 }
 
+// Logger wraps a *slog.Logger bound to a context.
 type Logger struct {
 	ctx  context.Context
 	slog *slog.Logger
 }
 
-// FromCtx is the entry point for obtaining a Logger from a context.
-// If ctx is nil, context.Background() is used.
-// The logger is resolved in this order:
-//  1. *ctxValue injected via NewCtxWithLogger
+// FromCtx resolves a Logger from ctx.
+//
+// Resolution order for the logger:
+//  1. *ctxValue injected via NewCtxWithLogger (deprecated path)
 //  2. slog.Default()
 //
-// The request_id is resolved from ctxValue first, then from the ctx value
-// set by NewCtxWithReqID. When a non-empty request_id is found it is attached
-// to the logger via With("request_id", rid).
+// Resolution order for the request_id:
+//  1. the request_id stored in ctxValue
+//  2. the request_id stored via NewCtxWithReqID
+//
+// When a non-empty request_id is found, it is attached as With("request_id", rid).
 func FromCtx(ctx context.Context) *Logger {
 	if ctx == nil {
 		ctx = context.Background()
@@ -76,6 +84,47 @@ func RequestIDFromCtx(ctx context.Context) string {
 	return "-"
 }
 
+// ---------------- detached (goroutine-safe) contexts ----------------
+
+// SafeCtx builds a goroutine-safe context detached from the HTTP request
+// lifecycle while preserving the request_id.
+//
+// Rationale:
+//   - It derives from context.Background(), so cancelling the original HTTP
+//     request will NOT cancel background goroutines attached to this ctx.
+//   - It reuses requestIdCtxKey{}, so NewCtxWithReqID / RequestIDFromCtx /
+//     TextHandler keep resolving the request_id correctly.
+//   - If the source ctx carries no request_id, it returns context.Background()
+//     directly (no "-" pollution).
+func SafeCtx(httpCtx context.Context) context.Context {
+	rid := RequestIDFromCtx(httpCtx)
+	if rid == "" || rid == "-" {
+		return context.Background()
+	}
+	return NewCtxWithReqID(context.Background(), rid)
+}
+
+// SafeCtxWithTimeout is like SafeCtx but also applies a timeout and returns a
+// cancel func. The caller is responsible for calling cancel to release the
+// underlying timer.
+func SafeCtxWithTimeout(httpCtx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	base := SafeCtx(httpCtx)
+	if timeout > 0 {
+		return context.WithTimeout(base, timeout)
+	}
+	return context.WithCancel(base)
+}
+
+// SafeCtxWithValues is like SafeCtx but additionally injects the provided
+// key/value pairs (odd trailing element is ignored).
+func SafeCtxWithValues(httpCtx context.Context, pairs ...any) context.Context {
+	base := SafeCtx(httpCtx)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		base = context.WithValue(base, pairs[i], pairs[i+1])
+	}
+	return base
+}
+
 // NewCtxWithLogger injects both a *slog.Logger and a request_id into ctx.
 //
 // Deprecated: kept for backward compatibility; prefer NewCtxWithReqID.
@@ -102,41 +151,45 @@ func (l *Logger) WithGroup(name string) *Logger {
 }
 
 // Slog exposes the underlying *slog.Logger.
-func (l *Logger) Slog() *slog.Logger {
-	return l.slog
-}
+func (l *Logger) Slog() *slog.Logger { return l.slog }
 
 // Ctx returns the context bound to the Logger.
-func (l *Logger) Ctx() context.Context {
-	return l.ctx
-}
+func (l *Logger) Ctx() context.Context { return l.ctx }
 
-// IsDebug checks whether debug‑level logging is enabled
+// IsDebug reports whether debug-level logging is enabled.
 func (l *Logger) IsDebug() bool {
 	return l.slog.Enabled(l.ctx, slog.LevelDebug)
 }
 
-// getCallerShort returns the caller's "file:line" at the given stack depth.
+// getCallerShort returns "file:line" at the given stack depth.
 // skip: 0 = getCallerShort itself, 1 = its caller, and so on.
 func getCallerShort(skip int) string {
 	_, file, line, ok := runtime.Caller(skip)
 	if !ok {
 		return "?:?"
 	}
-	return fmt.Sprintf("%s:%d", path.Base(file), line)
+	return path.Base(file) + ":" + strconv.Itoa(line)
 }
 
-// Debug logs at DEBUG level. All arguments are concatenated into the message;
-// error values are additionally collected as structured fields.
+// logAt is the shared implementation for all leveled log methods.
+// skip is the number of stack frames above the public method (2 means the
+// caller of Debug/Info/etc.).
+func (l *Logger) logAt(level slog.Level, msg string, kv []any, skip int) {
+	if !l.slog.Enabled(l.ctx, level) {
+		return
+	}
+	kv = append(kv, "_caller", getCallerShort(skip+1))
+	l.slog.Log(l.ctx, level, msg, kv...)
+}
+
+// Debug logs at DEBUG level; args are concatenated into the message and
+// error values are collected as error_0, error_1, ...
 func (l *Logger) Debug(args ...any) {
 	if !l.slog.Enabled(l.ctx, slog.LevelDebug) {
 		return
 	}
-	// skip=2: Debug -> getCallerShort; two frames up is the business call site.
-	caller := getCallerShort(2)
 	msg, kv := normalizeArgs(args)
-	kv = append(kv, "_caller", caller)
-	l.slog.Log(l.ctx, slog.LevelDebug, msg, kv...)
+	l.logAt(slog.LevelDebug, msg, kv, 2)
 }
 
 // Info logs at INFO level.
@@ -144,10 +197,8 @@ func (l *Logger) Info(args ...any) {
 	if !l.slog.Enabled(l.ctx, slog.LevelInfo) {
 		return
 	}
-	caller := getCallerShort(2)
 	msg, kv := normalizeArgs(args)
-	kv = append(kv, "_caller", caller)
-	l.slog.Log(l.ctx, slog.LevelInfo, msg, kv...)
+	l.logAt(slog.LevelInfo, msg, kv, 2)
 }
 
 // Warn logs at WARN level.
@@ -155,10 +206,8 @@ func (l *Logger) Warn(args ...any) {
 	if !l.slog.Enabled(l.ctx, slog.LevelWarn) {
 		return
 	}
-	caller := getCallerShort(2)
 	msg, kv := normalizeArgs(args)
-	kv = append(kv, "_caller", caller)
-	l.slog.Log(l.ctx, slog.LevelWarn, msg, kv...)
+	l.logAt(slog.LevelWarn, msg, kv, 2)
 }
 
 // Error logs at ERROR level.
@@ -166,21 +215,16 @@ func (l *Logger) Error(args ...any) {
 	if !l.slog.Enabled(l.ctx, slog.LevelError) {
 		return
 	}
-	caller := getCallerShort(2)
 	msg, kv := normalizeArgs(args)
-	kv = append(kv, "_caller", caller)
-	l.slog.Log(l.ctx, slog.LevelError, msg, kv...)
+	l.logAt(slog.LevelError, msg, kv, 2)
 }
 
-// logAny is retained only for backward compatibility; it is a no-op.
-func (l *Logger) logAny(_ slog.Level, _ ...any) {}
-
-// normalizeArgs folds all arguments into a single message using pure
-// sequential concatenation. error values are additionally collected as
-// structured fields named error_0, error_1, ... in encounter order.
+// normalizeArgs folds all args into a single message by pure sequential
+// concatenation. error values are additionally collected as structured
+// fields named error_0, error_1, ... in encounter order.
 //
-// No key/value pairing is attempted: `Info("user login", "uid", 123)`
-// produces the message "user login" + "uid" + "123" == "user loginuid123".
+// No key/value pairing is attempted: Info("user login", "uid", 123)
+// produces the message "user loginuid123".
 func normalizeArgs(args []any) (string, []any) {
 	if len(args) == 0 {
 		return "", nil
@@ -190,7 +234,7 @@ func normalizeArgs(args []any) (string, []any) {
 	errIdx := 0
 	for _, arg := range args {
 		if err, ok := arg.(error); ok {
-			kv = append(kv, fmt.Sprintf("error_%d", errIdx), err)
+			kv = append(kv, "error_"+strconv.Itoa(errIdx), err)
 			errIdx++
 			sb.WriteString(err.Error())
 			continue
@@ -210,9 +254,7 @@ func (l *Logger) Debugf(format string, args ...any) {
 	if !l.slog.Enabled(l.ctx, slog.LevelDebug) {
 		return
 	}
-	caller := getCallerShort(2)
-	msg := fmt.Sprintf(format, args...)
-	l.slog.Log(l.ctx, slog.LevelDebug, msg, "_caller", caller)
+	l.logAt(slog.LevelDebug, fmt.Sprintf(format, args...), nil, 2)
 }
 
 // Infof logs a pre-formatted message at INFO level.
@@ -220,9 +262,7 @@ func (l *Logger) Infof(format string, args ...any) {
 	if !l.slog.Enabled(l.ctx, slog.LevelInfo) {
 		return
 	}
-	caller := getCallerShort(2)
-	msg := fmt.Sprintf(format, args...)
-	l.slog.Log(l.ctx, slog.LevelInfo, msg, "_caller", caller)
+	l.logAt(slog.LevelInfo, fmt.Sprintf(format, args...), nil, 2)
 }
 
 // Warnf logs a pre-formatted message at WARN level.
@@ -230,9 +270,7 @@ func (l *Logger) Warnf(format string, args ...any) {
 	if !l.slog.Enabled(l.ctx, slog.LevelWarn) {
 		return
 	}
-	caller := getCallerShort(2)
-	msg := fmt.Sprintf(format, args...)
-	l.slog.Log(l.ctx, slog.LevelWarn, msg, "_caller", caller)
+	l.logAt(slog.LevelWarn, fmt.Sprintf(format, args...), nil, 2)
 }
 
 // Errorf logs a pre-formatted message at ERROR level.
@@ -240,122 +278,64 @@ func (l *Logger) Errorf(format string, args ...any) {
 	if !l.slog.Enabled(l.ctx, slog.LevelError) {
 		return
 	}
-	caller := getCallerShort(2)
-	msg := fmt.Sprintf(format, args...)
-	l.slog.Log(l.ctx, slog.LevelError, msg, "_caller", caller)
+	l.logAt(slog.LevelError, fmt.Sprintf(format, args...), nil, 2)
 }
 
-// formatLog is retained only for backward compatibility; it is a no-op.
-func (l *Logger) formatLog(_ slog.Level, _ string, _ ...any) {}
-
-// ---------------- package-level helpers (all delegate to FromCtx) ----------------
+// ---------------- package-level helpers ----------------
+// All helpers delegate to FromCtx; the public API stays unchanged.
 
 // Debug logs at DEBUG level using the logger resolved from ctx.
 func Debug(ctx context.Context, args ...any) {
-	lg := FromCtx(ctx)
-	if !lg.slog.Enabled(lg.ctx, slog.LevelDebug) {
-		return
-	}
-	caller := getCallerShort(2)
-	msg, kv := normalizeArgs(args)
-	kv = append(kv, "_caller", caller)
-	lg.slog.Log(lg.ctx, slog.LevelDebug, msg, kv...)
+	FromCtx(ctx).Debug(args...)
 }
 
 // Info logs at INFO level using the logger resolved from ctx.
 func Info(ctx context.Context, args ...any) {
-	lg := FromCtx(ctx)
-	if !lg.slog.Enabled(lg.ctx, slog.LevelInfo) {
-		return
-	}
-	caller := getCallerShort(2)
-	msg, kv := normalizeArgs(args)
-	kv = append(kv, "_caller", caller)
-	lg.slog.Log(lg.ctx, slog.LevelInfo, msg, kv...)
+	FromCtx(ctx).Info(args...)
 }
 
 // Warn logs at WARN level using the logger resolved from ctx.
 func Warn(ctx context.Context, args ...any) {
-	lg := FromCtx(ctx)
-	if !lg.slog.Enabled(lg.ctx, slog.LevelWarn) {
-		return
-	}
-	caller := getCallerShort(2)
-	msg, kv := normalizeArgs(args)
-	kv = append(kv, "_caller", caller)
-	lg.slog.Log(lg.ctx, slog.LevelWarn, msg, kv...)
+	FromCtx(ctx).Warn(args...)
 }
 
 // Error logs at ERROR level using the logger resolved from ctx.
 func Error(ctx context.Context, args ...any) {
-	lg := FromCtx(ctx)
-	if !lg.slog.Enabled(lg.ctx, slog.LevelError) {
-		return
-	}
-	caller := getCallerShort(2)
-	msg, kv := normalizeArgs(args)
-	kv = append(kv, "_caller", caller)
-	lg.slog.Log(lg.ctx, slog.LevelError, msg, kv...)
+	FromCtx(ctx).Error(args...)
 }
 
 // Debugf logs a pre-formatted message at DEBUG level using ctx.
 func Debugf(ctx context.Context, format string, args ...any) {
-	lg := FromCtx(ctx)
-	if !lg.slog.Enabled(lg.ctx, slog.LevelDebug) {
-		return
-	}
-	caller := getCallerShort(2)
-	msg := fmt.Sprintf(format, args...)
-	lg.slog.Log(lg.ctx, slog.LevelDebug, msg, "_caller", caller)
+	FromCtx(ctx).Debugf(format, args...)
 }
 
 // Infof logs a pre-formatted message at INFO level using ctx.
 func Infof(ctx context.Context, format string, args ...any) {
-	lg := FromCtx(ctx)
-	if !lg.slog.Enabled(lg.ctx, slog.LevelInfo) {
-		return
-	}
-	caller := getCallerShort(2)
-	msg := fmt.Sprintf(format, args...)
-	lg.slog.Log(lg.ctx, slog.LevelInfo, msg, "_caller", caller)
+	FromCtx(ctx).Infof(format, args...)
 }
 
 // Warnf logs a pre-formatted message at WARN level using ctx.
 func Warnf(ctx context.Context, format string, args ...any) {
-	lg := FromCtx(ctx)
-	if !lg.slog.Enabled(lg.ctx, slog.LevelWarn) {
-		return
-	}
-	caller := getCallerShort(2)
-	msg := fmt.Sprintf(format, args...)
-	lg.slog.Log(lg.ctx, slog.LevelWarn, msg, "_caller", caller)
+	FromCtx(ctx).Warnf(format, args...)
 }
 
 // Errorf logs a pre-formatted message at ERROR level using ctx.
 func Errorf(ctx context.Context, format string, args ...any) {
-	lg := FromCtx(ctx)
-	if !lg.slog.Enabled(lg.ctx, slog.LevelError) {
-		return
-	}
-	caller := getCallerShort(2)
-	msg := fmt.Sprintf(format, args...)
-	lg.slog.Log(lg.ctx, slog.LevelError, msg, "_caller", caller)
+	FromCtx(ctx).Errorf(format, args...)
 }
 
 // ---------------- custom TextHandler ----------------
 
 var bufPool = sync.Pool{
-	New: func() interface{} {
-		return new(bytes.Buffer)
-	},
+	New: func() any { return new(bytes.Buffer) },
 }
 
-// TextHandler is a slog.Handler that emits one line per record in the form:
+// TextHandler is a slog.Handler emitting one line per record:
 //
 //	[time] [request_id] [level  ] [file:line] message key=value ...
 //
-// request_id and _caller are rendered as dedicated columns; all other attrs
-// are appended as key=value pairs after the message.
+// request_id and _caller are rendered as dedicated columns; other attrs are
+// appended as key=value pairs after the message.
 type TextHandler struct {
 	w     io.Writer
 	level slog.Level
@@ -381,27 +361,29 @@ func (h *TextHandler) Handle(ctx context.Context, r slog.Record) error {
 		buf.Reset()
 		bufPool.Put(buf)
 	}()
+
 	asctime := r.Time.Format("2006-01-02 15:04:05 -0700")
 	levelPad := fmt.Sprintf("%-7s", strings.ToLower(r.Level.String()))
 	caller := "-"
 	xRequestID := "-"
 	var extra []string
+
 	appendAttr := func(a slog.Attr) {
 		key := a.Key
 		if h.group != "" {
 			key = h.group + "." + key
 		}
-		if key == "request_id" {
+		switch key {
+		case "request_id":
 			if s := a.Value.String(); s != "" {
 				xRequestID = s
 			}
 			return
-		}
-		if key == "_caller" {
+		case "_caller":
 			caller = a.Value.String()
 			return
 		}
-		extra = append(extra, fmt.Sprintf("%s=%s", key, formatValue(a.Value)))
+		extra = append(extra, key+"="+formatValue(a.Value))
 	}
 	for _, a := range h.attrs {
 		appendAttr(a)
@@ -413,14 +395,16 @@ func (h *TextHandler) Handle(ctx context.Context, r slog.Record) error {
 	if xRequestID == "-" {
 		xRequestID = RequestIDFromCtx(ctx)
 	}
-	extraStr := ""
-	if len(extra) > 0 {
-		extraStr = " " + strings.Join(extra, " ")
+
+	// Render message and extra attrs into the pooled buffer, then prepend
+	// the fixed columns to avoid building an intermediate string.
+	fmt.Fprintf(buf, "[%s] [%s] [%s] [%s] %s", asctime, xRequestID, levelPad, caller, r.Message)
+	for _, e := range extra {
+		buf.WriteByte(' ')
+		buf.WriteString(e)
 	}
-	_, _ = fmt.Fprintf(buf,
-		"[%s] [%s] [%s] [%s] %s%s\n",
-		asctime, xRequestID, levelPad, caller, r.Message, extraStr,
-	)
+	buf.WriteByte('\n')
+
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	_, err := h.w.Write(buf.Bytes())
@@ -472,7 +456,7 @@ func formatValue(v slog.Value) string {
 	case slog.KindGroup:
 		parts := make([]string, 0, len(v.Group()))
 		for _, a := range v.Group() {
-			parts = append(parts, fmt.Sprintf("%s=%s", a.Key, formatValue(a.Value)))
+			parts = append(parts, a.Key+"="+formatValue(a.Value))
 		}
 		return "{" + strings.Join(parts, " ") + "}"
 	case slog.KindAny:
@@ -505,8 +489,8 @@ func toSlogLevel(lev string) slog.Level {
 
 // InitLogger configures the default slog logger from cfg and installs the
 // custom TextHandler. When a log file is configured, lumberjack is used for
-// rotation; otherwise output goes to stdout. The configured log level is
-// applied to the handler.
+// rotation; otherwise output goes to stdout. The configured level is applied
+// to the handler.
 func InitLogger(cfg *cfgtypes.Log) error {
 	if cfg == nil {
 		cfg = &cfgtypes.Log{}

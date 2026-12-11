@@ -12,7 +12,6 @@ import (
 	"apigw/src/pkg/redisx"
 	"apigw/src/pkg/session"
 	"apigw/src/route"
-	"apigw/src/slog"
 	"apigw/src/zlog"
 	"context"
 	"time"
@@ -22,13 +21,11 @@ import (
 
 func main() {
 	cfg := config.InitConfig()
-	ctx := context.Background()
-	zlog.NewCtxWithReqID(context.Background(), "<SYSTEM>")
 
-	slog.InitLogger(&cfg.Apigw.Log)
+	ctx := zlog.NewCtxWithReqID(context.Background(), "<SYSTEM>")
+
 	zlog.InitLogger(&cfg.Apigw.Log)
 
-	var klog = slog.GetGlobal()
 	zlog.Info(ctx, "start apigw service...")
 
 	app := cfg.Apigw.App
@@ -36,8 +33,8 @@ func main() {
 	auth := cfg.Apigw.Auth
 	proxy.AuthBackendUrl = auth.Backend.Host
 
-	mysql.InitDB(&cfg.Apigw)
-	redis.InitRedis(&cfg.Apigw.Redis)
+	mysql.InitDB(ctx, &cfg.Apigw)
+	redis.InitRedis(ctx, &cfg.Apigw.Redis)
 
 	// Initialize gateway runtime cache instance and set as global singleton
 	cacheIns := cache.NewGatewayCache()
@@ -51,18 +48,20 @@ func main() {
 	// Load full route data from database into cache on service startup
 	err := helpers.LoadAndRefreshRoute(ctx, cacheIns)
 	if err != nil {
-		klog.Fatal("init route load failed", err)
+		zlog.Error(ctx, "init route load failed", err)
 	}
 
 	// Load full channel configuration from database into cache on service startup
 	err = helpers.LoadAndRefreshChannel(ctx, cacheIns)
 	if err != nil {
-		klog.Fatal("init channel load failed", err)
+		zlog.Error(ctx, "init channel load failed", err)
 	}
 
 	// Start background goroutine for redis pub/sub configuration hot-reload watcher
-	ctxWatch := context.Background()
-	go helpers.StartRouteWatcher(ctxWatch, cacheIns)
+	bgCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	go helpers.StartRouteWatcher(bgCtx, cacheIns)
 
 	// Create hertz http server instance with basic parameters
 	svc := server.Default(
@@ -72,7 +71,7 @@ func main() {
 		server.WithExitWaitTime(0*time.Second))
 
 	route.Middleware(svc)
-	session.InitSession(svc, &rcfg)
+	session.InitSession(ctx, svc, &rcfg)
 	route.ApigwRoute(svc)
 	route.AuthRouter(svc, &auth)
 	route.ProxyRoute(svc)

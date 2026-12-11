@@ -5,7 +5,7 @@ import (
 	"apigw/src/pkg/answer"
 	"apigw/src/pkg/common"
 	"apigw/src/pkg/utils"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"crypto/x509"
 	"encoding/pem"
@@ -56,7 +56,7 @@ func ParseBase64PemCert(ca string) (*x509.Certificate, error) {
 
 func CreateLcCa() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		var req LcCa
 		if err := c.BindJSON(&req); err != nil {
 			klog.Warnf("bind json failed, err: %v", err)
@@ -91,7 +91,7 @@ func CreateLcCa() func(ctx context.Context, c *app.RequestContext) {
 			UpdateTime: t,
 		}
 
-		err = dao.LcCa.CreateLcCa(data)
+		err = dao.LcCa.CreateLcCa(ctx, data)
 		if err != nil {
 			klog.Errorf("create lcca to db error: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "create lcca to db error.", nil))
@@ -113,7 +113,7 @@ func CreateLcCa() func(ctx context.Context, c *app.RequestContext) {
 
 func ListLcCa() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		limit, offset, err := common.GetPagingQuery(c)
 		if err != nil {
 			klog.Errorf("GetPagingQuery err: %s", err)
@@ -128,7 +128,7 @@ func ListLcCa() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		list, count, err := dao.ListLcCa(limit, offset)
+		list, count, err := dao.ListLcCa(ctx, limit, offset)
 		if err != nil {
 			klog.Error("FindItemAll err:: ", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -164,7 +164,7 @@ func ListLcCa() func(ctx context.Context, c *app.RequestContext) {
 
 func DeleteLcCa() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("delete lcca id empty")
@@ -183,7 +183,7 @@ func DeleteLcCa() func(ctx context.Context, c *app.RequestContext) {
 			c.JSON(500, answer.ResBody(answer.EcodeError, err.Error(), nil))
 			return
 		}
-		lcca, err := dao.GetLcCaByID(id)
+		lcca, err := dao.GetLcCaByID(ctx, id)
 		if err != nil {
 			klog.Errorf("GetLcCaByID query failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -195,7 +195,7 @@ func DeleteLcCa() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		lc, err := dao.GetLoadChannelByLcCaID(id)
+		lc, err := dao.GetLoadChannelByLcCaID(ctx, id)
 		if err != nil {
 			klog.Errorf("GetLoadChannelByLccaID query failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -207,7 +207,7 @@ func DeleteLcCa() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		if err := dao.DeleteLcCa(id); err != nil {
+		if err := dao.DeleteLcCa(ctx, id); err != nil {
 			klog.Errorf("DeleteLcCa database delete failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "error deleting lc ca record from the database.", nil))
 			return
@@ -219,7 +219,7 @@ func DeleteLcCa() func(ctx context.Context, c *app.RequestContext) {
 
 func UpdateLcCa() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if !utils.CheckUuid(id) {
 			errMsg := "lc ca id is invalid"
@@ -258,7 +258,7 @@ func UpdateLcCa() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		if err := dao.UpdateLcCa(id, updateData); err != nil {
+		if err := dao.UpdateLcCa(ctx, id, updateData); err != nil {
 			klog.Errorf("UpdateLcCa database update failed, err: %v", err)
 			c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
 			return
@@ -270,7 +270,7 @@ func UpdateLcCa() func(ctx context.Context, c *app.RequestContext) {
 
 func GetLcCaDetail() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("delete lcca id empty")
@@ -290,7 +290,7 @@ func GetLcCaDetail() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		cert, err := dao.GetLcCaByID(id)
+		cert, err := dao.GetLcCaByID(ctx, id)
 		if err != nil {
 			klog.Error("FindItemAll err:: ", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))

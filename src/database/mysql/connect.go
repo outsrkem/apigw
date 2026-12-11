@@ -2,7 +2,7 @@ package mysql
 
 import (
 	"apigw/src/cfgtypes"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"fmt"
 	"time"
@@ -16,8 +16,8 @@ import (
 var OrmDB *gorm.DB
 
 // InitDB initializes mysql connection pool with automatic retry
-func InitDB(cfg *cfgtypes.Apigw) {
-	klog := slog.FromCtx(context.Background())
+func InitDB(ctx context.Context, cfg *cfgtypes.Apigw) {
+	klog := zlog.FromCtx(ctx)
 	dbcfg := cfg.Database
 	var (
 		retries   int           = 100

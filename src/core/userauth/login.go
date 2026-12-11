@@ -6,7 +6,7 @@ import (
 	"apigw/src/pkg/consts"
 	"apigw/src/pkg/redisx"
 	"apigw/src/pkg/utils"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"fmt"
 	"net/http"
@@ -16,7 +16,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/hertz-contrib/sessions"
-	"github.com/sirupsen/logrus"
 )
 
 // Blacklist of response headers that should not be passed through to client
@@ -34,7 +33,8 @@ const defaultIdleMin int64 = 30
 // sid: current session id for logging
 // fallbackMin: fallback minutes when parse failed or header is empty
 // return: idleTimeoutMs idle timeout in milliseconds
-func parseXSessionIdleTimeout(idleHeaderVal string, sid string, fallbackMin int64, klog *logrus.Entry) int64 {
+func parseXSessionIdleTimeout(ctx context.Context, idleHeaderVal string, sid string, fallbackMin int64) int64 {
+	klog := zlog.FromCtx(ctx)
 	var idleTimeoutMs int64
 	if idleHeaderVal != "" {
 		minVal, err := strconv.ParseInt(idleHeaderVal, 10, 64)
@@ -63,7 +63,7 @@ func parseXSessionIdleTimeout(idleHeaderVal string, sid string, fallbackMin int6
 // UiasSignIn handles login request
 func UiasSignIn(host string, url string) func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		session := sessions.Default(c)
 
 		isLogin, _ := strconv.ParseBool(fmt.Sprint(session.Get("isLogin")))
@@ -127,7 +127,7 @@ func UiasSignIn(host string, url string) func(ctx context.Context, c *app.Reques
 
 			// Parse session idle timeout: X‑Session‑Idle‑Timeout response header uses minute unit, fallback to 30min if missing
 			idleHeaderVal := response.Header.Get(consts.HeaderXSessionIdleTimeout)
-			idleTimeoutMs := parseXSessionIdleTimeout(idleHeaderVal, sid, defaultIdleMin, klog)
+			idleTimeoutMs := parseXSessionIdleTimeout(zlog.SafeCtx(ctx), idleHeaderVal, sid, defaultIdleMin)
 
 			sess := redisx.AgwSession{
 				IsLogin:             true,

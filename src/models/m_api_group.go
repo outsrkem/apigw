@@ -2,6 +2,7 @@ package models
 
 import (
 	"apigw/src/pkg/common"
+	"context"
 	"errors"
 	"time"
 
@@ -9,21 +10,21 @@ import (
 )
 
 type IApiGroupDao interface {
-	Create(group *OrmApiGroup) error
+	Create(ctx context.Context, group *OrmApiGroup) error
 }
 
 // Create inserts a new api group record into database
-func (d *ApiGroupDao) Create(group *OrmApiGroup) error {
+func (d *ApiGroupDao) Create(ctx context.Context, group *OrmApiGroup) error {
 	now := time.Now().UnixMilli()
 	group.CreateTime = now
 	group.UpdateTime = now
-	return d.db.Create(group).Error
+	return d.db.WithContext(ctx).Create(group).Error
 }
 
 // GetApiGroupByID queries api group record by unique uuid
-func (d *DB) GetApiGroupByID(id string) (*OrmApiGroup, error) {
+func (d *DB) GetApiGroupByID(ctx context.Context, id string) (*OrmApiGroup, error) {
 	var item OrmApiGroup
-	err := d.db.Where("id = ?", id).First(&item).Error
+	err := d.db.WithContext(ctx).Where("id = ?", id).First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -33,9 +34,9 @@ func (d *DB) GetApiGroupByID(id string) (*OrmApiGroup, error) {
 	return &item, nil
 }
 
-func (d *DB) GetApiGroupByName(name string) (*OrmApiGroup, error) {
+func (d *DB) GetApiGroupByName(ctx context.Context, name string) (*OrmApiGroup, error) {
 	var item OrmApiGroup
-	err := d.db.Where("name = ?", name).First(&item).Error
+	err := d.db.WithContext(ctx).Where("name = ?", name).First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -46,21 +47,21 @@ func (d *DB) GetApiGroupByName(name string) (*OrmApiGroup, error) {
 }
 
 // UpdateMap modifies existing api group record
-func (d *DB) UpdateApiGroup(id string, data map[string]any) error {
+func (d *DB) UpdateApiGroup(ctx context.Context, id string, data map[string]any) error {
 	data["update_time"] = common.CreateTimestamp()
-	return d.db.Model(&OrmApiGroup{}).Where("id=?", id).Updates(data).Error
+	return d.db.WithContext(ctx).Model(&OrmApiGroup{}).Where("id=?", id).Updates(data).Error
 }
 
 // DeleteApiGroup removes api group record by primary key id
-func (d *DB) DeleteApiGroup(id string) error {
-	return d.db.Delete(&OrmApiGroup{}, "id = ?", id).Error
+func (d *DB) DeleteApiGroup(ctx context.Context, id string) error {
+	return d.db.WithContext(ctx).Delete(&OrmApiGroup{}, "id = ?", id).Error
 }
 
 // ListApiGroup executes paginated query for api groups, returns record list and total quantity
-func (d *DB) ListApiGroup(limit, offset int) ([]*OrmApiGroup, int64, error) {
+func (d *DB) ListApiGroup(ctx context.Context, limit, offset int) ([]*OrmApiGroup, int64, error) {
 	var list []*OrmApiGroup
 	var total int64
-	query := d.db.Model(&OrmApiGroup{})
+	query := d.db.WithContext(ctx).Model(&OrmApiGroup{})
 
 	// Count total number of records
 	err := query.Count(&total).Error
@@ -73,8 +74,8 @@ func (d *DB) ListApiGroup(limit, offset int) ([]*OrmApiGroup, int64, error) {
 }
 
 // ListAllEnabled queries all api groups whose status is enabled(status = 1)
-func (d *DB) ListAllEnabled() ([]*OrmApiGroup, error) {
+func (d *DB) ListAllEnabled(ctx context.Context) ([]*OrmApiGroup, error) {
 	var list []*OrmApiGroup
-	err := d.db.Where("status = ?", 1).Order("kid DESC").Find(&list).Error
+	err := d.db.WithContext(ctx).Where("status = ?", 1).Order("kid DESC").Find(&list).Error
 	return list, err
 }

@@ -5,7 +5,7 @@ import (
 	"apigw/src/pkg/answer"
 	"apigw/src/pkg/common"
 	"apigw/src/pkg/utils"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"net/http"
 
@@ -22,7 +22,7 @@ type ApiDomain struct {
 
 func ListDomain() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 
 		groupId := c.Param("groupId")
 		if !utils.CheckUuid(groupId) {
@@ -39,7 +39,7 @@ func ListDomain() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		list, err := dao.Domain.ListByGroupId(groupId)
+		list, err := dao.Domain.ListByGroupId(ctx, groupId)
 		if err != nil {
 			klog.Error("ListApiDomainByGroupID err: ", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -67,7 +67,7 @@ func ListDomain() func(ctx context.Context, c *app.RequestContext) {
 
 func BindDomain() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		var req ApiDomain
 		if err := c.BindJSON(&req); err != nil {
 			klog.Warnf("bind json failed, err: %v", err)
@@ -92,7 +92,7 @@ func BindDomain() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		list, err := dao.Domain.ListByGroupId(groupId)
+		list, err := dao.Domain.ListByGroupId(ctx, groupId)
 		if err != nil {
 			klog.Error("ListApiDomainByGroupID err: ", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -116,7 +116,7 @@ func BindDomain() func(ctx context.Context, c *app.RequestContext) {
 			CreateTime: t,
 			UpdateTime: t,
 		}
-		err = dao.Domain.Create(data)
+		err = dao.Domain.Create(ctx, data)
 		if err != nil {
 			klog.Errorf("create domain to db error: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "create domain to db error.", nil))
@@ -134,7 +134,7 @@ func BindDomain() func(ctx context.Context, c *app.RequestContext) {
 
 func UnbindDomain() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		groupId := c.Param("groupId")
 		if groupId == "" {
 			klog.Warnf("unbind domain groupId empty")
@@ -167,7 +167,7 @@ func UnbindDomain() func(ctx context.Context, c *app.RequestContext) {
 		}
 
 		// 删除前取 host
-		rec, err := dao.GetApiDomainByUUID(id)
+		rec, err := dao.GetApiDomainByUUID(ctx, id)
 		if err != nil {
 			klog.Errorf("GetApiDomainByUUID err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -180,7 +180,7 @@ func UnbindDomain() func(ctx context.Context, c *app.RequestContext) {
 		}
 		host := rec.Name
 
-		rows, err := dao.Domain.Delete(id)
+		rows, err := dao.Domain.Delete(ctx, id)
 		if err != nil {
 			klog.Errorf("DeleteApiDomain database delete failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "error deleting domain record from the database.", nil))

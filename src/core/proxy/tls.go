@@ -4,20 +4,21 @@ package proxy
 import (
 	"apigw/src/models"
 	"apigw/src/pkg/utils"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"strings"
 )
 
-func BuildtlsCfg(lcCaID string) (*tls.Config, error) {
+func BuildtlsCfg(ctx context.Context, lcCaID string) (*tls.Config, error) {
 	tlsCfg := &tls.Config{}
 
 	dao, err := models.NewDBModel("SYSTEM")
 	if err != nil {
 		return nil, err
 	}
-	lcCa, err := dao.GetLcCaByID(lcCaID)
+	lcCa, err := dao.GetLcCaByID(ctx, lcCaID)
 	if err != nil {
 		return nil, err
 	}

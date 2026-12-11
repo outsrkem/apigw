@@ -5,7 +5,7 @@ import (
 	"apigw/src/core/proxy"
 	"apigw/src/core/service"
 	"apigw/src/pkg/answer"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"strings"
 	"time"
@@ -15,7 +15,7 @@ import (
 
 func ProxyDispatch() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		host := GetMatchHost(c)
 		path := string(c.Request.Path())
 		method := string(c.Request.Method())

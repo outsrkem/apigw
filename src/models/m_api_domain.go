@@ -3,6 +3,7 @@ package models
 
 import (
 	"apigw/src/pkg/common"
+	"context"
 	"errors"
 	"time"
 
@@ -10,33 +11,33 @@ import (
 )
 
 type IApiDomainDao interface {
-	Create(item *OrmApiDomain) error
-	Delete(id string) (int64, error)
-	ListByGroupId(groupID string) ([]*OrmApiDomain, error)
+	Create(ctx context.Context, item *OrmApiDomain) error
+	Delete(ctx context.Context, id string) (int64, error)
+	ListByGroupId(ctx context.Context, groupID string) ([]*OrmApiDomain, error)
 }
 
-func (ad *ApiDomainDao) Create(item *OrmApiDomain) error {
+func (ad *ApiDomainDao) Create(ctx context.Context, item *OrmApiDomain) error {
 	now := common.CreateTimestamp()
 	item.CreateTime = now
 	item.UpdateTime = now
-	return ad.db.Create(item).Error
+	return ad.db.WithContext(ctx).Create(item).Error
 }
 
-func (ad *ApiDomainDao) Delete(id string) (int64, error) {
-	result := ad.db.Delete(&OrmApiDomain{}, "id = ?", id)
+func (ad *ApiDomainDao) Delete(ctx context.Context, id string) (int64, error) {
+	result := ad.db.WithContext(ctx).Delete(&OrmApiDomain{}, "id = ?", id)
 	return result.RowsAffected, result.Error
 }
 
-func (ad *ApiDomainDao) ListByGroupId(groupID string) ([]*OrmApiDomain, error) {
+func (ad *ApiDomainDao) ListByGroupId(ctx context.Context, groupID string) ([]*OrmApiDomain, error) {
 	var list []*OrmApiDomain
-	err := ad.db.Where("group_id = ?", groupID).Order("kid DESC").Find(&list).Error
+	err := ad.db.WithContext(ctx).Where("group_id = ?", groupID).Order("kid DESC").Find(&list).Error
 	return list, err
 }
 
 // GetApiDomainByID queries domain record by primary key id
-func (d *DB) GetApiDomainByID(id int64) (*OrmApiDomain, error) {
+func (d *DB) GetApiDomainByID(ctx context.Context, id int64) (*OrmApiDomain, error) {
 	var data OrmApiDomain
-	err := d.db.Where("id = ?", id).First(&data).Error
+	err := d.db.WithContext(ctx).Where("id = ?", id).First(&data).Error
 	if err != nil {
 		return nil, err
 	}
@@ -44,12 +45,12 @@ func (d *DB) GetApiDomainByID(id int64) (*OrmApiDomain, error) {
 }
 
 // GetApiDomainByUUID 按 uuid 查域名记录（解绑前取 host 用）
-func (d *DB) GetApiDomainByUUID(id string) (*OrmApiDomain, error) {
+func (d *DB) GetApiDomainByUUID(ctx context.Context, id string) (*OrmApiDomain, error) {
 	if id == "" {
 		return nil, nil
 	}
 	var item OrmApiDomain
-	err := d.db.Where("id = ?", id).First(&item).Error
+	err := d.db.WithContext(ctx).Where("id = ?", id).First(&item).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -60,9 +61,9 @@ func (d *DB) GetApiDomainByUUID(id string) (*OrmApiDomain, error) {
 }
 
 // GetApiDomainByName queries domain by domain name with unique index
-func (d *DB) GetApiDomainByName(name string) (*OrmApiDomain, error) {
+func (d *DB) GetApiDomainByName(ctx context.Context, name string) (*OrmApiDomain, error) {
 	var data OrmApiDomain
-	err := d.db.Where("name = ?", name).First(&data).Error
+	err := d.db.WithContext(ctx).Where("name = ?", name).First(&data).Error
 	if err != nil {
 		return nil, err
 	}
@@ -70,16 +71,16 @@ func (d *DB) GetApiDomainByName(name string) (*OrmApiDomain, error) {
 }
 
 // UpdateApiDomain updates existing domain configuration record
-func (d *DB) UpdateApiDomain(item *OrmApiDomain) error {
+func (d *DB) UpdateApiDomain(ctx context.Context, item *OrmApiDomain) error {
 	item.UpdateTime = time.Now().UnixMilli()
-	return d.db.Save(item).Error
+	return d.db.WithContext(ctx).Save(item).Error
 }
 
 // ListApiDomain executes paginated domain query, returns record list and total count
-func (d *DB) ListApiDomain(limit, offset int) ([]*OrmApiDomain, int64, error) {
+func (d *DB) ListApiDomain(ctx context.Context, limit, offset int) ([]*OrmApiDomain, int64, error) {
 	var list []*OrmApiDomain
 	var total int64
-	query := d.db.Model(&OrmApiDomain{})
+	query := d.db.WithContext(ctx).Model(&OrmApiDomain{})
 
 	err := query.Count(&total).Error
 	if err != nil {
@@ -90,8 +91,8 @@ func (d *DB) ListApiDomain(limit, offset int) ([]*OrmApiDomain, int64, error) {
 }
 
 // ListAllEnabledApiDomain queries all domains with enabled status(status = 1)
-func (d *DB) ListAllEnabledApiDomain() ([]*OrmApiDomain, error) {
+func (d *DB) ListAllEnabledApiDomain(ctx context.Context) ([]*OrmApiDomain, error) {
 	var list []*OrmApiDomain
-	err := d.db.Where("status = ?", 1).Find(&list).Error
+	err := d.db.WithContext(ctx).Where("status = ?", 1).Find(&list).Error
 	return list, err
 }

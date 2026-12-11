@@ -5,9 +5,18 @@ All notable changes to this project will be documented in this file.
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
 ## [Unreleased]
-### 待更新
+### 新增
 
-- 暂无变更条目
+* 支持URL路径参数API接口
+* 使用标准库`log/slog`日志
+* API接口上线下，负载通道启停自动刷新缓存，立即生效
+* 支持全链路上下文
+
+### 优化
+* 核心缓存逻辑补充日志输出
+
+### 移除
+* 移除`sirupsen/logrus`日志组件
 
 ## [0.2.0] - 2026-09-7
 ### 新增

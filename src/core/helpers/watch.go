@@ -4,7 +4,7 @@ package helpers
 import (
 	"apigw/src/cache"
 	"apigw/src/database/redis"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"time"
 )
@@ -17,7 +17,7 @@ const routeRefreshChannel = "gw:route:refresh"
 func WatchRouteChange(ctx context.Context, c *cache.GatewayCache) {
 	r := redis.Rdb
 	sub := r.Subscribe(ctx, routeRefreshChannel)
-	klog := slog.FromCtx(ctx)
+	klog := zlog.FromCtx(ctx)
 	// Close subscription gracefully and record close error
 	defer func() {
 		closeErr := sub.Close()
@@ -60,7 +60,7 @@ func WatchRouteChange(ctx context.Context, c *cache.GatewayCache) {
 
 // StartRouteWatcher wrapper function for automatic reconnection after subscription disconnection
 func StartRouteWatcher(ctx context.Context, c *cache.GatewayCache) {
-	klog := slog.FromCtx(ctx)
+	klog := zlog.FromCtx(ctx)
 	for {
 		WatchRouteChange(ctx, c)
 		klog.Warn("route refresh watcher exited, restart after 1 second")

@@ -6,7 +6,7 @@ import (
 	"apigw/src/pkg/consts"
 	"apigw/src/pkg/redisx"
 	"apigw/src/pkg/utils"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"fmt"
 	"net/http"
@@ -17,7 +17,6 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/hertz-contrib/sessions"
-	"github.com/sirupsen/logrus"
 )
 
 type RequestArgs struct {
@@ -82,7 +81,7 @@ func PutProxyRequest(req *RequestArgs) {
 
 // NoAuthProxy proxy without login authentication verification
 func NoAuthProxy(ctx context.Context, c *app.RequestContext, lcID string, req *RequestArgs) {
-	klog := slog.FromCtx(ctx)
+	klog := zlog.FromCtx(ctx)
 	klog.Debugf("NoAuthProxy start forward, method: %s, target url: %s, body length: %d, timeout: %v",
 		req.Method, req.Url, len(req.Body), req.ReqTimeout)
 
@@ -108,7 +107,8 @@ func NoAuthProxy(ctx context.Context, c *app.RequestContext, lcID string, req *R
 
 // tokenRenewalAsync pre‑refresh token executed in async goroutine;
 // current request keeps using old token, new token takes effect on subsequent requests
-func tokenRenewalAsync(ctx context.Context, klog *logrus.Entry, sid string) {
+func tokenRenewalAsync(ctx context.Context, sid string) {
+	klog := zlog.FromCtx(ctx)
 	klog.Infof("token renewal async sid: %s", sid)
 	mgr := redisx.Manager
 	nowMs := time.Now().UnixMilli()
@@ -164,7 +164,7 @@ func tokenRenewalAsync(ctx context.Context, klog *logrus.Entry, sid string) {
 
 // UiasAuthProxy proxy with UIAS session login authentication verification
 func UiasAuthProxy(ctx context.Context, c *app.RequestContext, lcID string, req *RequestArgs) {
-	klog := slog.FromCtx(ctx)
+	klog := zlog.FromCtx(ctx)
 	klog.Debugf("UiasAuthProxy enter authentication check, method: %s, target url: %s", req.Method, req.Url)
 
 	session := sessions.Default(c)
@@ -270,7 +270,7 @@ func UiasAuthProxy(ctx context.Context, c *app.RequestContext, lcID string, req 
 					klog.Errorf("tokenRenewalAsync panic recover sid=%s, panic=%v", sid, r)
 				}
 			}()
-			tokenRenewalAsync(context.Background(), klog, sid)
+			tokenRenewalAsync(zlog.SafeCtx(ctx), sid)
 		}(sid)
 	}
 
@@ -296,7 +296,7 @@ func UiasAuthProxy(ctx context.Context, c *app.RequestContext, lcID string, req 
 
 // TokenAuthProxy proxy with external token authentication verification
 func TokenAuthProxy(ctx context.Context, c *app.RequestContext, lcID string, req *RequestArgs) {
-	klog := slog.FromCtx(ctx)
+	klog := zlog.FromCtx(ctx)
 	klog.Debugf("TokenAuthProxy start forward, method: %s, target url: %s, body length: %d, timeout: %v",
 		req.Method, req.Url, len(req.Body), req.ReqTimeout)
 

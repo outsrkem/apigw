@@ -6,7 +6,7 @@ import (
 	"apigw/src/pkg/answer"
 	"apigw/src/pkg/common"
 	"apigw/src/pkg/utils"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"fmt"
 	"net/http"
@@ -126,7 +126,7 @@ func validatePathParams(reqUri, backendUri string) error {
 // ListApiByGroup 按分组分页查询 API 接口；scope=all 时忽略 groupId 查全量
 func ListApiByGroup() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 
 		groupId := c.Param("groupId")
 		if groupId == "" {
@@ -159,9 +159,9 @@ func ListApiByGroup() func(ctx context.Context, c *app.RequestContext) {
 		var count int64
 		if scope == "all" {
 			// scope=all：忽略 groupId，查全量
-			list, count, err = dao.ListApiInterface(limit, offset)
+			list, count, err = dao.ListApiInterface(ctx, limit, offset)
 		} else {
-			list, count, err = dao.PageApiInterfaceByGroupID(groupId, limit, offset)
+			list, count, err = dao.PageApiInterfaceByGroupID(ctx, groupId, limit, offset)
 		}
 		if err != nil {
 			klog.Error("list api failed: ", err)
@@ -202,7 +202,7 @@ func ListApiByGroup() func(ctx context.Context, c *app.RequestContext) {
 
 func CreateApi() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		var req ApiInterface
 		if err := c.BindJSON(&req); err != nil {
 			klog.Warnf("bind json failed, err: %v", err)
@@ -296,7 +296,7 @@ func CreateApi() func(ctx context.Context, c *app.RequestContext) {
 			CreateTime: t,
 			UpdateTime: t,
 		}
-		err = dao.CreateApiInterface(data)
+		err = dao.CreateApiInterface(ctx, data)
 		if err != nil {
 			klog.Errorf("create api to db error: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "create api to db error.", nil))
@@ -316,7 +316,7 @@ func CreateApi() func(ctx context.Context, c *app.RequestContext) {
 
 func DeleteApi() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("delete api id empty")
@@ -336,7 +336,7 @@ func DeleteApi() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		api, err := dao.GetApiById(id)
+		api, err := dao.GetApiById(ctx, id)
 		if err != nil {
 			klog.Errorf("UpdateApiInterface database query failed, err: %v", err)
 			c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -355,7 +355,7 @@ func DeleteApi() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		if err := dao.DeleteApiInterface(id); err != nil {
+		if err := dao.DeleteApiInterface(ctx, id); err != nil {
 			klog.Errorf("DeleteApiInterface database delete failed, err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "error deleting api record from the database.", nil))
 			return
@@ -367,7 +367,7 @@ func DeleteApi() func(ctx context.Context, c *app.RequestContext) {
 
 func UpdateApi() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if !utils.CheckUuid(id) {
 			errMsg := "api id is invalid"
@@ -417,7 +417,7 @@ func UpdateApi() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		api, err := dao.GetApiById(id)
+		api, err := dao.GetApiById(ctx, id)
 		if err != nil {
 			klog.Errorf("UpdateApiInterface database query failed, err: %v", err)
 			c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -453,7 +453,7 @@ func UpdateApi() func(ctx context.Context, c *app.RequestContext) {
 			}
 		}
 
-		if err := dao.UpdateApiInterface(id, updateData); err != nil {
+		if err := dao.UpdateApiInterface(ctx, id, updateData); err != nil {
 			klog.Errorf("UpdateApiInterface database update failed, err: %v", err)
 			c.JSON(http.StatusInternalServerError, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
 			return
@@ -465,7 +465,7 @@ func UpdateApi() func(ctx context.Context, c *app.RequestContext) {
 
 func GetApiDetail() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		id := c.Param("id")
 		if id == "" {
 			klog.Warnf("get api detail id empty")
@@ -484,7 +484,7 @@ func GetApiDetail() func(ctx context.Context, c *app.RequestContext) {
 			c.JSON(500, answer.ResBody(answer.EcodeError, err.Error(), nil))
 			return
 		}
-		api, err := dao.GetApiById(id)
+		api, err := dao.GetApiById(ctx, id)
 		if err != nil {
 			klog.Error("GetApiById err: ", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "Internal server error.", nil))
@@ -515,7 +515,7 @@ func GetApiDetail() func(ctx context.Context, c *app.RequestContext) {
 
 func ApiLifecycle() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		var req ApiLifeSrt
 		if err := c.BindJSON(&req); err != nil {
 			klog.Warnf("bind json failed, err: %v", err)
@@ -565,7 +565,7 @@ func ApiLifecycle() func(ctx context.Context, c *app.RequestContext) {
 
 func ApiStatus() func(ctx context.Context, c *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		var req ApiStatusSut
 		if err := c.BindJSON(&req); err != nil {
 			klog.Warnf("bind json failed, err: %v", err)
@@ -604,7 +604,7 @@ func ApiStatus() func(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 
-		err = dao.ApiInterface.UpdateApiStatusById(apiID, status)
+		err = dao.ApiInterface.UpdateApiStatusById(ctx, apiID, status)
 		if err != nil {
 			klog.Errorf("UpdateApiStatusById err: %v", err)
 			c.JSON(500, answer.ResBody(answer.EcodeError, "update api status failed", nil))

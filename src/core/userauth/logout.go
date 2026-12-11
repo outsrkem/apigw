@@ -4,7 +4,7 @@ import (
 	"apigw/src/pkg/answer"
 	"apigw/src/pkg/consts"
 	"apigw/src/pkg/redisx"
-	"apigw/src/slog"
+	"apigw/src/zlog"
 	"context"
 	"fmt"
 	"strconv"
@@ -16,7 +16,7 @@ import (
 // UiasLogout 登出接口
 func UiasLogout() func(context.Context, *app.RequestContext) {
 	return func(ctx context.Context, c *app.RequestContext) {
-		klog := slog.FromCtx(ctx)
+		klog := zlog.FromCtx(ctx)
 		session := sessions.Default(c)
 
 		isLogin, _ := strconv.ParseBool(fmt.Sprint(session.Get(consts.SessionKeyIsLogin)))

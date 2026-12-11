@@ -83,7 +83,7 @@ func GetHttpsCli(ctx context.Context, lcCaID string) (*client.Client, error) {
 		return item.httpsCli, nil
 	}
 
-	tlsCfg, err := BuildtlsCfg(lcCaID)
+	tlsCfg, err := BuildtlsCfg(ctx, lcCaID)
 	if err != nil {
 		return nil, err
 	}

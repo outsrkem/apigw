@@ -16,7 +16,7 @@ func refreshLcCache(ctx context.Context, lcID string) error {
 	if err != nil {
 		return err
 	}
-	newLc, err := dao.GetLoadChannelByID(lcID)
+	newLc, err := dao.GetLoadChannelByID(ctx, lcID)
 	if err != nil {
 		return err
 	}

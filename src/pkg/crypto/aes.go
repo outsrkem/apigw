@@ -1,7 +1,6 @@
 package crypto
 
 import (
-	"apigw/src/slog"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -58,10 +57,8 @@ func Encryption(plain string) string {
 
 // Decryption decrypts a cipher text string.
 func Decryption(cipherText string) (string, error) {
-	klog := slog.GetGlobal()
 	encryptedHex, err := hex.DecodeString(cipherText)
 	if err != nil {
-		klog.Error("Unable to decode hexadecimal string: ", err)
 		return "", err
 	}
 	plain := aesDecryptCFB(encryptedHex, key)

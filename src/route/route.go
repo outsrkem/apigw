@@ -10,14 +10,12 @@ import (
 	"apigw/src/service/channel"
 	"apigw/src/service/domain"
 	"apigw/src/service/lcca"
-	"apigw/src/slog"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
 )
 
 func Middleware(h *server.Hertz) {
 	h.Use(RequestId())
-	h.Use(slog.TraceIDMiddleware())
 	h.Use(RequestRecorder())
 }
 
@@ -26,10 +24,7 @@ func ProxyRoute(h *server.Hertz) {
 }
 
 func AuthRouter(h *server.Hertz, auth *cfgtypes.Auth) {
-	var klog = slog.GetGlobal()
 	host := auth.Backend.Host
-	klog.Infof("Auth backend address: %s", host)
-
 	const logInPath = "/internal/v1/uias/user/signin"
 	h.POST("/api/uias/v1/user/signin", userauth.UiasSignIn(host, logInPath))
 	h.POST("/api/uias/v1/user/logout", userauth.UiasLogout())
